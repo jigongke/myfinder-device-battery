@@ -573,7 +573,56 @@ class BluetoothPollingTests(unittest.TestCase):
         self.poll_at(1360)
 
 
+class ConnectionCardTests(unittest.TestCase):
+    def card(self, key, name, **changes):
+        return {"id": key, "physicalId": key, "name": name, "kind": "mouse", "provider": "pulsar",
+                "online": True, "percent": 78, "charging": False, "measurementState": "current", **changes}
+
+    def test_charging_card_wins_over_same_model_live_receiver_with_different_percentage(self):
+        cable = self.card("cable", "Pulsar X2 V2 Mini (wired)", percent=97, charging=True)
+        for suffix in (" (wireless)", " (2.4 GHz)", " 2.4G", " dongle", " receiver", " 接收器"):
+            with self.subTest(suffix=suffix):
+                receiver_card = self.card("receiver", "Pulsar X2 V2 Mini" + suffix)
+                self.assertEqual(server.suppress_old_connections([receiver_card, cable]),
+                                 ([cable], [{"name": receiver_card["name"], "kind": "mouse"}]))
+
+    def test_wired_current_card_wins_when_receiver_also_reports_charging(self):
+        cable = self.card("z-cable", "X2 V2 Mini (wired)", charging=True)
+        receiver_card = self.card("a-receiver", "X2 V2 Mini (2.4G)", charging=True, percent=40)
+        self.assertEqual(server.suppress_old_connections([receiver_card, cable])[0], [cable])
+
+    def test_inventory_receiver_evidence_and_stale_readings_with_no_percentage(self):
+        cable = self.card("cable", "X2 V2 Mini", charging=True)
+        current = self.card("receiver", "X2 V2 Mini")
+        stale = self.card("receiver", "X2 V2 Mini", measurementState="cached", online=False, percent=None)
+        self.assertEqual(server.suppress_old_connections([current, cable], {"receiver"})[0], [cable])
+        self.assertEqual(server.suppress_old_connections([stale, cable])[0], [cable])
+        self.assertEqual(server.suppress_old_connections([current, cable])[0], [current, cable])
+
+    def test_different_models_and_simultaneous_live_non_charging_devices_remain_visible(self):
+        cable = self.card("cable", "Pulsar X2 V2 Mini", charging=True)
+        receiver_card = self.card("receiver", "Pulsar X2H Mini receiver",
+                                  measurementState="cached", percent=79)
+        self.assertEqual(server.suppress_old_connections([receiver_card, cable])[0], [receiver_card, cable])
+        receiver_card.update(name="Pulsar X2 V2 Mini receiver", measurementState="current")
+        cable["charging"] = False
+        self.assertEqual(server.suppress_old_connections([receiver_card, cable])[0], [receiver_card, cable])
+
+
 class BluetoothCommandTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell fixture")
+    def test_no_pnp_devices_skips_property_queries_and_winrt(self):
+        from providers.bluetooth import PS_SCRIPT, powershell_path
+        fixture = """
+function Get-PnpDevice { [pscustomobject]@{ InstanceId = 'USB\\VID_0000' } }
+function Get-PnpDeviceProperty { [Console]::Error.WriteLine('unexpected property lookup'); exit 1 }
+function Add-Type { [Console]::Error.WriteLine('unexpected WinRT setup'); exit 1 }
+"""
+        result = subprocess.run([powershell_path(), "-NoProfile", "-NonInteractive", "-Command",
+                                 fixture + PS_SCRIPT], capture_output=True, timeout=20, check=True)
+        self.assertEqual(result.stdout.decode("utf-8-sig").strip(), "[]")
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(BluetoothProvider().parse("[]"), [])
     def test_query_and_watcher_use_systemroot_absolute_powershell_path(self):
         system_root = str(Path(__file__).resolve().parent / "Windows fixture")
         process = subprocess.CompletedProcess([], 0, stdout=b"{}", stderr=b"")

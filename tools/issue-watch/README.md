@@ -17,7 +17,7 @@ Windows PowerShell 5.1 / PowerShell 7。所有入口都在本目录；不会修�
 
 监控列出所有 open issue，在本地筛选四个待处理标签，避免 GitHub 搜索结果的 1000 条上限。再次读取 issue 后确认状态和标签。每次最多尝试 5 个，未变化的草稿不占名额；没有待处理项时连 `codex exec --help` 都不调用。完整提示词（指令、兼容摘要、JSON 不可信数据块）不超过 24000 字符。过长正文/评论会被截断，但变化检测仍覆盖完整内容，包括评论编辑和删除。
 
-每个 issue 使用一个新的空目录，stdin 传入提示词，调用 `gpt-6.1-sol` / `model_reasoning_effort=max` / `--sandbox read-only` / `--skip-git-repo-check` / `-C`。仅子进程环境移除所有名字含 TOKEN、KEY、SECRET 的变量，父进程及 `gh` 的认证不变。如果 Codex 依赖被移除的环境密钥登录，运行会失败并进入重试流程；脚本不会改认证或注入替代密钥。
+每个 issue 使用一个新的空目录，stdin 传入提示词，调用 `gpt-6.1-sol` / `model_reasoning_effort=max` / `--sandbox read-only` / `--skip-git-repo-check` / `-C`。子进程环境按变量名过滤 TOKEN、KEY、SECRET、PAT、PASSWORD、AUTH、CRED、COOKIE、SESSION 及以 GH_、GITHUB_ 开头的变量。父进程及 `gh` 保留原有认证。如果 Codex 依赖被移除的环境密钥登录，运行会失败并进入重试流程；脚本不会改认证或注入替代密钥。
 
 每次有实际待处理项时探测一次 `codex exec --help`，按结果分别启用 `--output-schema`、`--output-last-message` 或 `-o`，否则严格解析 stdout JSON，不从日志中猜取 JSON 子串。每次模型调用默认超时 600 秒；测试可用 `-ModelTimeoutSeconds` 缩短，不能延长。独立 Windows Job 对象在完成或超时后终止子进程树，然后删除临时目录。
 
@@ -27,7 +27,7 @@ Windows PowerShell 5.1 / PowerShell 7。所有入口都在本目录；不会修�
 
 显示的 SHA-256 覆盖 UTF-8 草稿正文（包括隐藏元数据），不包含末尾 SHA-256 行自身。`state.json` 另存整个文件的 SHA-256，任何字节编辑（包括换行或摘要行）都会拒绝审批。需要调整内容时应重新起草，不能仅替换摘要来批准编辑后的文件。无 `-Sha256` 时必须输入小写 `y`；摘要匹配可跳过该输入，`-Dismiss` 同样需要确认。审批再次检查文件后，仅发送回复正文，去掉第一行维护者标记。
 
-严格校验拒绝重复键、非标准 JSON、缺失/额外字段、错误类型/分类、超长回复或理由、@ 提及及非 github.com 链接。`packEntry` 只接受 provider/profile/match 结构；只是待人工核查的建议，静态索引不能证明协议档案正确或实机可用。
+严格校验拒绝重复键、非标准 JSON、缺失/额外字段、错误类型/分类、超长回复或理由、@ 提及及受信仓库之外的链接。链接只接受 `wushuai0802/myfinder-device-battery` 或 `jigongke/myfinder-device-battery` 的 GitHub HTTPS 地址。`packEntry` 只接受 provider/profile/match 结构；只是待人工核查的建议，静态索引不能证明协议档案正确或实机可用。
 
 设备 ID（如 `1D57:FA60`、`0001:0002`）、时间及普通冒号句式允许出现在回复中；显式 URL、危险协议（含 HTML 实体编码）、`www.` 地址和 Markdown/HTML 链接目标仍接受检查。
 

@@ -34,7 +34,7 @@ namespace AtkBatteryTray {
             if(VisualDesign.HighContrast)return new ThemePalette();
             return Palettes[Array.IndexOf(Keys,Normalize(style))*2+(dark?0:1)];
         }
-        internal static ThemePalette Current(bool dark){return For(DeviceSettings.Current.ThemeStyle,dark);}
+        internal static ThemePalette Current(bool dark){return For(DeviceSettings.Snapshot.ThemeStyle,dark);}
         internal Color Interaction(bool pressed){return VisualDesign.HighContrast?Selected:Color.FromArgb(pressed?(dark?30:19):(dark?18:10),Foreground);}
         internal Color IconFill {get{return VisualDesign.HighContrast?Track:Color.FromArgb(dark?9:5,Foreground);}}
         internal Color SyncFill {get{return VisualDesign.HighContrast?Card:Color.FromArgb(225,Card);}}

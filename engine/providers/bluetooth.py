@@ -35,22 +35,25 @@ PS_COMMON = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# --- WinRT setup: reliable "connected right now", same as Windows Settings ---
-# A direct query by MAC (FromBluetoothAddressAsync) does not scan the air, so it
-# is fast. Enumerating with FindAllAsync triggered a scan and exceeded 15 s.
-$script:winrtErr = $null
-try {
-  Add-Type -AssemblyName System.Runtime.WindowsRuntime
-  $script:asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
-  $script:tClassic = [Windows.Devices.Bluetooth.BluetoothDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
-  $script:tLE = [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
-} catch { $script:winrtErr = "$_" }
+function Initialize-BtConnection {
+  if ($script:winrtInitialized) { return }
+  $script:winrtInitialized = $true
+  # --- WinRT setup: reliable "connected right now", same as Windows Settings ---
+  # A direct query by MAC (FromBluetoothAddressAsync) does not scan the air, so it
+  # is fast. Enumerating with FindAllAsync triggered a scan and exceeded 15 s.
+  $script:winrtErr = $null
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $script:asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+      $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+    $script:tClassic = [Windows.Devices.Bluetooth.BluetoothDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+    $script:tLE = [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  } catch { $script:winrtErr = "$_" }
+}
 
 function Get-BtConn($roots) {
-  $out = @()
-  if ($script:winrtErr) { return $out }
+  if ($script:winrtErr) { return }
   foreach ($r in $roots) {
     $conn = $null; $err = $null; $cls = $null
     try {
@@ -68,24 +71,24 @@ function Get-BtConn($roots) {
         }
       } else { $err = 'timeout' }
     } catch { $err = "$_" }
-    $out += [pscustomobject]@{ addr = $r.mac; conn = $conn; le = $r.le; err = $err; cls = $cls }
+    [pscustomobject]@{ addr = $r.mac; conn = $conn; le = $r.le; err = $err; cls = $cls }
   }
-  return $out
 }
 
 function Get-BtSnapshot {
   # --- PnP: battery level (and the fallback connection flag) ---
   $devs = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE|BTHLEDEVICE)\\' })
-  $props = @()
-  if ($devs.Count -gt 0) {
-    $props = @(Get-PnpDeviceProperty -InstanceId $devs.InstanceId -KeyName '%BAT%', '%CONN%' |
-               Where-Object { $_.Data -ne $null } |
-               ForEach-Object { [pscustomobject]@{ id = $_.InstanceId; key = $_.KeyName; data = $_.Data } })
+  if ($devs.Count -eq 0) {
+    return [pscustomobject]@{ devs = @(); props = @(); aep = @(); aep_error = $null; roots = @() }
   }
+  $props = @(Get-PnpDeviceProperty -InstanceId $devs.InstanceId -KeyName '%BAT%', '%CONN%' |
+             Where-Object { $_.Data -ne $null } |
+             ForEach-Object { [pscustomobject]@{ id = $_.InstanceId; key = $_.KeyName; data = $_.Data } })
   $list = @($devs | ForEach-Object { [pscustomobject]@{ id = $_.InstanceId; name = $_.FriendlyName; status = "$($_.Status)" } })
   $roots = @($devs | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})' } |
              ForEach-Object { $null = $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})'
                               [pscustomobject]@{ le = ($Matches[1] -eq 'BTHLE'); mac = $Matches[2] } })
+  if ($roots.Count -gt 0) { Initialize-BtConnection }
   $aep = @(Get-BtConn $roots)
   return [pscustomobject]@{ devs = $list; props = $props; aep = $aep; aep_error = $script:winrtErr; roots = $roots }
 }
@@ -95,7 +98,9 @@ function Get-ConnKey($aep) { return (@($aep | ForEach-Object { "$($_.addr)=$($_.
 
 # one-shot query (fallback and diagnostics)
 PS_SCRIPT = PS_COMMON + r"""
-ConvertTo-Json -InputObject (Get-BtSnapshot) -Compress -Depth 4
+$snapshot = Get-BtSnapshot
+if ($snapshot.devs.Count -eq 0) { '[]'; exit }
+ConvertTo-Json -InputObject $snapshot -Compress -Depth 4
 """
 
 # Long-running watcher: checks only the WinRT connection state every 2 s (no
@@ -409,6 +414,11 @@ class BluetoothProvider(Provider):
             data = json.loads(raw)
         except ValueError:
             self._diag.append(f"[Bluetooth] FAILURE: could not parse the output: {raw[:300]}")
+            return None
+        if data == []:
+            return []
+        if not isinstance(data, dict):
+            self._diag.append("[Bluetooth] FAILURE: unexpected PowerShell snapshot shape")
             return None
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

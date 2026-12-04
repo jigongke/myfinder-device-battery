@@ -388,7 +388,11 @@ static class ThemeTests {
         using(var f=new Fixture()){
             Call(f.Popup,"UpdateLayoutSize");var handle=f.Popup.Handle;
             Check((bool)Call(f.Popup,"RenderLayeredFrame"),"hidden layered frame presents");var before=(string)Field(f.Popup,"lastPresentedKey");
-            var pref=DeviceSettings.Current;Style(pref,"amber");DeviceSettings.UseTransientConfiguration(pref);
+            var oldSnapshot=DeviceSettings.Snapshot;
+            var pref=DeviceSettings.Current;Style(pref,"amber");pref.DeviceAliases["temp"]="fixture";
+            Check(Object.ReferenceEquals(oldSnapshot,DeviceSettings.Snapshot)&&!oldSnapshot.DeviceAliases.ContainsKey("temp"),"editable configuration is isolated from the cached snapshot");
+            DeviceSettings.UseTransientConfiguration(pref);
+            Check(DeviceSettings.Version>oldSnapshot.Version&&DeviceSettings.Snapshot.DeviceAliases["temp"]=="fixture"&&!oldSnapshot.DeviceAliases.ContainsKey("temp"),"configuration changes publish a new version and preserve earlier snapshots");
             Check((bool)Call(f.Popup,"RenderLayeredFrame"),"style change presents again");var after=(string)Field(f.Popup,"lastPresentedKey");Check(before!=after,"ThemeStyle invalidates the visible-content cache without another setting changing");
         }
     }

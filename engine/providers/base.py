@@ -20,7 +20,7 @@ class DeviceStatus:
                                  # e.g. "about 55% (medium)"; shown instead of "NN%"
     kind: str = ""               # headset / mouse / keyboard / gamepad when known
                                  # (picks the pictogram); "" = guess from the source
-    via: str = ""                # "bluetooth": a controller connected over Bluetooth
+    via: str = ""                # "bluetooth", "wired" or "receiver" when known
     wake_on_input: bool = False  # True: a greyed reading that new input can refresh (a
                                  # sleeping receiver mouse wakes on movement). The
                                  # tray's input wake fires only for these - an icon
@@ -56,6 +56,13 @@ class Provider:
 
     def diagnostics(self) -> List[str]:
         return []
+
+
+def drain_input(dev, size=64, max_packets=8, timeout_ms=5):
+    """Discard queued input until the first empty read or the packet budget."""
+    for _ in range(max_packets):
+        if not dev.read(size, timeout_ms):
+            break
 
 
 def hexdump(data, limit: int = 32) -> str:

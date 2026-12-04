@@ -79,6 +79,7 @@ namespace AtkBattery {
         }
     }
     public static class MouseBattery {
+        static readonly Random QueryRandom=new Random();
         static readonly Guid HidGuid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
         const uint READ = 0x80000000, WRITE = 0x40000000, OVERLAPPED = 0x40000000;
         [StructLayout(LayoutKind.Sequential)] struct InterfaceData {
@@ -186,7 +187,8 @@ namespace AtkBattery {
         static byte[] Query(SafeFileHandle handle, HidDevice device, byte command) {
             var outgoing = QueryPacket(command, device.OutputLength);
             if(command==1) {
-                outgoing[5]=8;var rng=new Random();for(int i=0;i<4;i++)outgoing[6+i]=(byte)rng.Next(0,255);
+                outgoing[5]=8;
+                lock(QueryRandom)for(int i=0;i<4;i++)outgoing[6+i]=(byte)QueryRandom.Next(0,255);
                 int frameSum=0;for(int i=0;i<16;i++)frameSum+=outgoing[i];outgoing[16]=(byte)((0x55-frameSum)&255);
             }
             if(Io(handle, outgoing, true, 3000)!=outgoing.Length)throw new IOException("Incomplete battery query write");

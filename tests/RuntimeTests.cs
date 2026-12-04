@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.Serialization;
+using System.Collections.Generic;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -33,12 +35,69 @@ static class RuntimeTests {
             using(var broker=new AudioBrokerClient(binary,1200)){var initial=broker.Query(new AudioCommand {Operation="read"});Check(initial.OperationSucceeded,"audio broker uses local JSON with fake endpoints: "+initial.Error);watch.Restart();var timeout=broker.Query(new AudioCommand {Operation="output",Target="hang"});Check(timeout.OutcomeUnknown&&!timeout.OperationSucceeded&&watch.ElapsedMilliseconds<4500,"hanging write cannot be reported successful");Check(broker.Query(new AudioCommand {Operation="read"}).OperationSucceeded,"audio state can be reread after contained timeout");}
             string path=Path.Combine(root,"atomic.json");using(var writer=new SnapshotWriter()){for(int i=0;i<100;i++)writer.Enqueue(path,"{\"sequence\":"+i+"}");Check(writer.Flush(5000),"coalesced writer completes");Check(File.ReadAllText(path)=="{\"sequence\":99}","atomic writer retains newest pending snapshot");}Check(Directory.GetFiles(root,"*.tmp").Length==0,"atomic writes leave no staging files");
             SnapshotRegressions(root);
+            LinePumpRegressions();
+            ListenerDisposalWaitsForRefresh();
             Check(StartupDiagnostics.Evaluate(binary,"",binary,null)=="已启用","missing approval follows Windows default");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{3})=="Windows 已禁用","disabled startup is visible");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[0])=="无法确认","empty approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{9})=="无法确认","unrecognized approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"--bad",binary,null)=="目标失效","invalid startup arguments are detected");
             bool limited=false;try{AppRuntime.ReadLineBounded(new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes("12345\n"))),4);}catch(InvalidDataException){limited=true;}Check(limited,"IPC line length is bounded before parsing");
             Console.WriteLine("PASS "+checks+" runtime isolation/IPC/atomic-write checks; no hardware accessed");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
     static void MakeWorker(string path){Directory.CreateDirectory(Path.Combine(path,"runtime"));File.Copy(Assembly.GetExecutingAssembly().Location,Path.Combine(path,"runtime","python.exe"));File.WriteAllText(Path.Combine(path,"server.py"),"# fixture: no hardware");}
+    sealed class ParkedInput:MemoryStream {
+        internal readonly ManualResetEvent Entered=new ManualResetEvent(false),Release=new ManualResetEvent(false);
+        public override int Read(byte[] buffer,int offset,int count){Entered.Set();Release.WaitOne(5000);return 0;}
+        protected override void Dispose(bool disposing){if(disposing){Entered.Dispose();Release.Dispose();}base.Dispose(disposing);}
+    }
+    static void LinePumpRegressions(){
+        string longLine=new string('a',4095)+"设备";
+        byte[] data=Encoding.UTF8.GetBytes(longLine+"\r\n\nlast");
+        using(var stream=new MemoryStream(data)){
+            var pump=new BoundedLinePump(stream,longLine.Length);
+            string line;
+            Check(pump.TryRead(3000,CancellationToken.None,out line)&&line==longLine,"IPC preserves split UTF-8 and accepts an exact-limit line");
+            Check(pump.TryRead(3000,CancellationToken.None,out line)&&line=="","IPC delivers empty lines");
+            Check(pump.TryRead(3000,CancellationToken.None,out line)&&line=="last","IPC flushes the final unterminated line");
+            Check(pump.TryRead(3000,CancellationToken.None,out line)&&line==null,"IPC reports clean EOF");
+            pump.Stop();
+        }
+        using(var stream=new MemoryStream(Encoding.UTF8.GetBytes("12345\n"))){
+            var pump=new BoundedLinePump(stream,4);
+            string line;bool rejected=false;
+            try{pump.TryRead(3000,CancellationToken.None,out line);}catch(IOException error){rejected=error.InnerException is InvalidDataException;}
+            Check(rejected,"IPC pump reports an oversized line before JSON parsing");
+            pump.Stop();
+        }
+        using(var stream=new ParkedInput())using(var cancellation=new CancellationTokenSource()){
+            var pump=new BoundedLinePump(stream,64);
+            try{
+                string line;
+                Check(stream.Entered.WaitOne(3000)&&!pump.TryRead(10,CancellationToken.None,out line),"IPC wait times out independently of the blocked pipe");
+                cancellation.CancelAfter(20);
+                bool cancelled=false;
+                try{pump.TryRead(3000,cancellation.Token,out line);}catch(OperationCanceledException){cancelled=true;}
+                Check(cancelled,"IPC wait honors cancellation while the pipe is blocked");
+                pump.Stop();
+                Check(pump.TryRead(10,CancellationToken.None,out line)&&line==null,"IPC stop completes without waiting on a blocked pipe");
+            }finally{stream.Release.Set();}
+        }
+    }
+    static void ListenerDisposalWaitsForRefresh(){
+        var type=typeof(AudioControl.NotificationListener);
+        var listener=(AudioControl.NotificationListener)FormatterServices.GetUninitializedObject(type);
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        object gate=new object();
+        type.GetField("gate",flags).SetValue(listener,gate);
+        type.GetField("volumes",flags).SetValue(listener,new List<object>());
+        using(var entered=new ManualResetEvent(false)){
+            var disposal=new Thread(delegate(){entered.Set();listener.Dispose();}) {IsBackground=true};
+            lock(gate){
+                disposal.Start();
+                Check(entered.WaitOne(3000)&&!disposal.Join(100),"audio listener disposal waits for a refresh holding the COM lock");
+            }
+            Check(disposal.Join(3000),"audio listener disposal completes after the refresh releases the lock");
+            listener.Dispose();
+        }
+    }
     static void SnapshotRegressions(string root) {
         string path=Path.Combine(root,"latest.json");
         using(var entered=new ManualResetEvent(false))using(var release=new ManualResetEvent(false))using(var writer=new SnapshotWriter(delegate(string target,string value){if(value=="B"){entered.Set();release.WaitOne(3000);}AtomicText.Write(target,value);})) {

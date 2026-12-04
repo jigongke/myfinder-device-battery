@@ -400,6 +400,50 @@ function Install-DeviceBattery {
     }
 }
 
+function Clear-DeviceBatteryCache([string]$DataDirectory,[string]$Name) {
+    $root=Get-Item -LiteralPath (Join-Path $DataDirectory $Name) -Force -ErrorAction SilentlyContinue
+    if(-not $root -or -not $root.PSIsContainer){return}
+
+    # Preflight the whole cache without following links. Leave it intact if any entry is linked.
+    $pending=New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $directories=New-Object 'System.Collections.Generic.List[System.IO.DirectoryInfo]'
+    $files=New-Object 'System.Collections.Generic.List[System.IO.FileInfo]'
+    $pending.Push($root)
+    while($pending.Count -gt 0){
+        $directory=$pending.Pop()
+        if($directory.Attributes -band [IO.FileAttributes]::ReparsePoint){return}
+        $directories.Add($directory)
+        foreach($item in Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction Stop){
+            if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){return}
+            if($item.PSIsContainer){$pending.Push($item)}else{$files.Add($item)}
+        }
+    }
+
+    $slot='(?:current|previous|staging)'
+    $version='(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-beta\.(?:0|[1-9][0-9]*))?'
+    $run=$version+'/run-[0-9a-f]{32}'
+    foreach($file in $files){
+        $relative=$file.FullName.Substring($root.FullName.Length+1).Replace('\','/')
+        $owned=if($Name -eq 'device-pack'){
+            $relative -match ('\A(?:state\.json|(?:'+$slot+'/)?\.pack-[0-9a-f]{32}\.tmp|'+$slot+'/device-pack-v1-[0-9]{1,10}\.json(?:\.sig)?)\z')
+        }else{
+            # Each run directory is a private download/extraction workspace.
+            $relative -match ('\A(?:pkg\.zip|myfinder-device-battery-v'+$version+'-windows-x64\.zip|'+$run+'/.+)\z')
+        }
+        if($owned){Remove-Item -LiteralPath (Resolve-DeviceBatteryPayloadPath $DataDirectory ($Name+'/'+$relative)) -Force -ErrorAction Stop}
+    }
+    # Children were added after their parents. Delete empty owned directories from the bottom up.
+    for($i=$directories.Count-1;$i -ge 0;$i--){
+        $directory=$directories[$i]
+        $relative=$directory.FullName.Substring($root.FullName.Length).TrimStart([char]92,[char]47).Replace('\','/')
+        if($relative -and ($Name -eq 'device-pack' -and $relative -notmatch ('\A'+$slot+'\z') -or
+                           $Name -eq 'updates' -and $relative -notmatch ('\A(?:'+$version+'|'+$run+'(?:/.+)?)\z'))){continue}
+        $path=if($relative){Resolve-DeviceBatteryPayloadPath $DataDirectory ($Name+'/'+$relative)}
+              else{Resolve-DeviceBatteryPayloadPath $DataDirectory $Name}
+        if(@(Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop).Count -eq 0){[IO.Directory]::Delete($path)}
+    }
+}
+
 function Uninstall-DeviceBatteryStartup {
     [CmdletBinding()]
     param([string]$SourceRoot,[string]$DataDirectory,[string]$StartupDirectory,[string]$ProgramsDirectory,
@@ -442,11 +486,16 @@ function Uninstall-DeviceBatteryStartup {
     foreach($path in $owned){Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
     if($RemoveProgram -and (Test-Path -LiteralPath (Join-Path $DataDirectory 'install.json'))){Remove-Item -LiteralPath (Join-Path $DataDirectory 'install.json') -Force}
     if($RemoveData) {
-        # Delete only application-known leaf files, never recurse over user data.
+        # Delete known files and owned update workspaces only.
         foreach($relative in @('audio-settings.json','audio-settings.json.unread.bak','readings-cache.json','wireless-cache.json','status.json','low-battery-state.txt',
-            'active-ui-render.png','visual-status.json','diagnostics.json','diagnostics.log','diagnostics.log.1','diagnostics.log.2')) {
+            'active-ui-render.png','visual-status.json','diagnostics.json','diagnostics.log','diagnostics.log.1','diagnostics.log.2','update-state.json','update-result.json','update.log')) {
             $path=Resolve-DeviceBatteryPayloadPath $DataDirectory $relative
             if(Test-Path -LiteralPath $path -PathType Leaf){Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
+        }
+        $dataRoot=Get-Item -LiteralPath $DataDirectory -Force -ErrorAction SilentlyContinue
+        if($dataRoot -and $dataRoot.PSIsContainer -and -not ($dataRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            foreach($name in @('updates','device-pack')){Clear-DeviceBatteryCache $DataDirectory $name}
+            if(@(Get-ChildItem -LiteralPath $DataDirectory -Force -ErrorAction Stop).Count -eq 0){[IO.Directory]::Delete($dataRoot.FullName)}
         }
     }
     [pscustomobject]@{AutostartDisabled=$true;ManualLauncherPreserved=(-not ($RemoveStartMenu -or $RemoveProgram));ProgramRemoved=$RemoveProgram.IsPresent;SettingsPreserved=(-not $RemoveData.IsPresent);UnknownOrModifiedFilesPreserved=$true}

@@ -40,9 +40,44 @@ namespace AtkBattery {
         }
     }
     internal sealed class DevicePackController:IDisposable {
-        readonly DevicePackManager manager;readonly Timer timer;readonly CancellationTokenSource cancel=new CancellationTokenSource();int disposed;
+        readonly DevicePackManager manager;
+        readonly Timer timer;
+        readonly object gate=new object();
+        CancellationTokenSource automaticCheck,manualCheck;
+        bool disposed;
+
         internal DevicePackController(DevicePackManager value){manager=value;timer=new Timer(delegate{Check(true);},null,20000,60000);}
-        internal void Check(bool automatic){if(Volatile.Read(ref disposed)!=0)return;ThreadPool.QueueUserWorkItem(delegate{if(Volatile.Read(ref disposed)==0)manager.Check(automatic,DateTime.UtcNow,cancel.Token);});}
-        public void Dispose(){if(Interlocked.Exchange(ref disposed,1)==0){timer.Dispose();cancel.Cancel();}}
+        static bool AutomaticEnabled(){var settings=DeviceSettings.Snapshot;return settings.AutoCheckUpdates&&!settings.UsingDefaults;}
+        internal bool Check(bool automatic){
+            lock(gate){
+                if(disposed||(automatic?automaticCheck!=null||!AutomaticEnabled():manualCheck!=null))return false;
+                var cancel=new CancellationTokenSource();
+                if(automatic)automaticCheck=cancel;else manualCheck=cancel;
+                ThreadPool.QueueUserWorkItem(delegate{
+                    try{
+                        if(!cancel.IsCancellationRequested&&(!automatic||AutomaticEnabled()))
+                            manager.Check(automatic,DateTime.UtcNow,cancel.Token);
+                    }finally{
+                        lock(gate){
+                            if(automatic)automaticCheck=null;else manualCheck=null;
+                            cancel.Dispose();
+                        }
+                    }
+                });
+                return true;
+            }
+        }
+        internal void ConfigurationChanged(){
+            lock(gate)if(automaticCheck!=null&&!AutomaticEnabled())automaticCheck.Cancel();
+        }
+        public void Dispose(){
+            lock(gate){
+                if(disposed)return;
+                disposed=true;
+                timer.Dispose();
+                if(automaticCheck!=null)automaticCheck.Cancel();
+                if(manualCheck!=null)manualCheck.Cancel();
+            }
+        }
     }
 }

@@ -54,7 +54,10 @@ namespace AtkBatteryTray {
         }
         internal static AudioCardView AudioCard(AudioReading audio,AudioBindings preferences,HeadsetReading headset=null,IEnumerable<WirelessDevice> wirelessDevices=null) {
             if(audio==null||audio.Devices==null)return null;
-            string bound=preferences.HeadsetEndpointId;
+            return AudioCardForEndpoint(audio,preferences.HeadsetEndpointId,headset,wirelessDevices);
+        }
+        internal static AudioCardView AudioCardForEndpoint(AudioReading audio,string bound,HeadsetReading headset=null,IEnumerable<WirelessDevice> wirelessDevices=null) {
+            if(audio==null||audio.Devices==null)return null;
             if(!String.IsNullOrEmpty(bound))foreach(var endpoint in audio.Devices)
                 if(endpoint!=null&&endpoint.Flow==0&&AudioControl.SameId(endpoint.Id,bound)) {
                     if(IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices))return null;

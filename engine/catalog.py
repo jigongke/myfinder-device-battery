@@ -98,9 +98,13 @@ def sync_docs():
 
 
 def main():
+    # -I omits the script directory on a standard Python installation.
+    engine = str(Path(__file__).resolve().parent)
+    if engine not in sys.path:
+        sys.path.insert(0, engine)
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Validate/print offline compatibility evidence")
-    parser.add_argument("--validate", action="store_true")
+    parser.add_argument("--validate", "--check", action="store_true")
     parser.add_argument("--markdown", action="store_true")
     parser.add_argument("--sync-docs", action="store_true")
     args = parser.parse_args()

@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Xml;
 
 namespace AtkBattery {
@@ -105,31 +106,99 @@ namespace AtkBattery {
         }
     }
 
+    internal sealed class DeviceSettingsSnapshot {
+        readonly AudioBindings settings;
+        internal readonly long Version;
+        internal readonly bool UsingDefaults;
+        internal readonly ReadOnlyDictionary<string,string> DeviceAliases;
+        internal readonly ReadOnlyCollection<string> HiddenDeviceIds,DeviceOrder;
+        internal readonly ReadOnlyCollection<TrayGroupSnapshot> TrayGroups;
+
+        // DeviceSettings owns the backing configuration and replaces it on each write.
+        internal DeviceSettingsSnapshot(AudioBindings settings,long version,bool usingDefaults){
+            this.settings=settings;Version=version;UsingDefaults=usingDefaults;
+            DeviceAliases=new ReadOnlyDictionary<string,string>(settings.DeviceAliases);
+            HiddenDeviceIds=settings.HiddenDeviceIds.AsReadOnly();
+            DeviceOrder=settings.DeviceOrder.AsReadOnly();
+            TrayGroups=settings.TrayGroups.ConvertAll(group=>new TrayGroupSnapshot(group)).AsReadOnly();
+        }
+        internal string Theme {get{return settings.Theme;}}
+        internal string ThemeStyle {get{return settings.ThemeStyle;}}
+        internal string MouseAlias {get{return settings.MouseAlias;}}
+        internal string HeadsetAlias {get{return settings.HeadsetAlias;}}
+        internal string HeadsetEndpointId {get{return settings.HeadsetEndpointId;}}
+        internal string MicrophoneEndpointId {get{return settings.MicrophoneEndpointId;}}
+        internal string TraySource {get{return settings.TraySource;}}
+        internal string TrayDeviceId {get{return settings.TrayDeviceId;}}
+        internal string TrayIconStyle {get{return settings.TrayIconStyle;}}
+        internal bool VolumeCollapsed {get{return settings.VolumeCollapsed;}}
+        internal bool ReducedMotion {get{return settings.ReducedMotion;}}
+        internal bool AutoCheckUpdates {get{return settings.AutoCheckUpdates;}}
+        internal bool ShowUpdateBadge {get{return settings.ShowUpdateBadge;}}
+        internal bool RememberReadings {get{return settings.RememberReadings;}}
+        internal bool LowBatteryNotifications {get{return settings.LowBatteryNotifications;}}
+        internal int BackgroundSeconds {get{return settings.BackgroundSeconds;}}
+        internal int WarningThreshold {get{return settings.WarningThreshold;}}
+
+        internal bool Represents(AudioBindings value){return Object.ReferenceEquals(settings,value);}
+        internal TrayGroupSnapshot FindTrayGroup(string id){
+            foreach(var group in TrayGroups)if(group.Id==id)return group;
+            return null;
+        }
+        internal string TrayGroupName(string id){
+            var group=FindTrayGroup(id);return group==null?TrayConfiguration.FirstName:group.Name;
+        }
+        internal string TrayGroupOwner(string deviceId){
+            foreach(var group in TrayGroups)if(group.Members.Contains(deviceId))return group.Id;
+            return TrayConfiguration.FirstId;
+        }
+    }
+    internal sealed class TrayGroupSnapshot {
+        internal readonly string Id,Name,Source,DeviceId;
+        internal readonly ReadOnlyCollection<string> Members;
+        internal TrayGroupSnapshot(TrayGroup group){
+            Id=group.Id;Name=group.Name;Source=group.Source;DeviceId=group.DeviceId;Members=group.Members.AsReadOnly();
+        }
+    }
+
     public static class DeviceSettings {
         static readonly object Gate=new object();
         static AudioBindings current;
+        static DeviceSettingsSnapshot snapshot;
         static bool usingDefaults;
+        internal static DeviceSettingsSnapshot Snapshot {get{lock(Gate){EnsureLoaded();return snapshot;}}}
+        internal static long Version {get{return Snapshot.Version;}}
         public static bool UsingDefaults {get{lock(Gate)return usingDefaults;}}
         public static string DataDirectory {
             get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderDeviceBattery");}
         }
         public static string SettingsPath {get{return Path.Combine(DataDirectory,"audio-settings.json");}}
         public static AudioBindings Current {
-            get {lock(Gate){if(current==null){try{current=LoadBindings(SettingsPath);}
-                catch(InvalidDataException){UseDefaults();}catch(IOException){UseDefaults();}catch(UnauthorizedAccessException){UseDefaults();}catch(SerializationException){UseDefaults();}catch(ArgumentException){UseDefaults();}}
-                return current.Clone();}}
+            get {lock(Gate){EnsureLoaded();return current.Clone();}}
         }
-        static void UseDefaults(){current=new AudioBindings {VolumeCollapsed=false};usingDefaults=true;}
+        static void EnsureLoaded(){
+            if(current!=null){
+                if(snapshot==null||!snapshot.Represents(current))SetCurrent(current,usingDefaults);
+                return;
+            }
+            try{SetCurrent(LoadBindings(SettingsPath),false);}
+            catch(InvalidDataException){UseDefaults();}catch(IOException){UseDefaults();}catch(UnauthorizedAccessException){UseDefaults();}catch(SerializationException){UseDefaults();}catch(ArgumentException){UseDefaults();}
+        }
+        static void SetCurrent(AudioBindings settings,bool defaults){
+            snapshot=new DeviceSettingsSnapshot(settings,snapshot==null?1:snapshot.Version+1,defaults);
+            current=settings;usingDefaults=defaults;
+        }
+        static void UseDefaults(){SetCurrent(new AudioBindings {VolumeCollapsed=false},true);}
         static void PreserveUnreadSettings(){if(usingDefaults&&File.Exists(SettingsPath)&&!File.Exists(SettingsPath+".unread.bak"))File.Copy(SettingsPath,SettingsPath+".unread.bak");}
         public static void SetEndpoint(string role,string id) {
             lock(Gate) {
                 var next=Current;next.SetEndpoint(role,id);
-                PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;
+                PreserveUnreadSettings();SaveBindings(SettingsPath,next);SetCurrent(next,false);
             }
         }
         public static void ResetAudio() {
             lock(Gate){var next=Current;next.SpeakerEndpointId=null;next.HeadsetEndpointId=null;
-                next.MicrophoneEndpointId=null;PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;}
+                next.MicrophoneEndpointId=null;PreserveUnreadSettings();SaveBindings(SettingsPath,next);SetCurrent(next,false);}
         }
         public static AudioBindings ForAudioDevice(string deviceId) {
             var settings=Current;if(String.IsNullOrEmpty(deviceId))return settings;
@@ -148,15 +217,15 @@ namespace AtkBattery {
                 bindings.SetEndpoint(role,id);
                 if(bindings.SpeakerEndpointId==null&&bindings.HeadsetEndpointId==null&&bindings.MicrophoneEndpointId==null)next.AudioDeviceBindings.Remove(deviceId);
                 else next.AudioDeviceBindings[deviceId]=bindings;
-                Validate(next);PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;
+                Validate(next);PreserveUnreadSettings();SaveBindings(SettingsPath,next);SetCurrent(next,false);
             }
         }
         public static void ResetAudioForDevice(string deviceId) {
             if(String.IsNullOrEmpty(deviceId)){ResetAudio();return;}
-            lock(Gate){ValidateDeviceId(deviceId);var next=Current;next.AudioDeviceBindings.Remove(deviceId);PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;}
+            lock(Gate){ValidateDeviceId(deviceId);var next=Current;next.AudioDeviceBindings.Remove(deviceId);PreserveUnreadSettings();SaveBindings(SettingsPath,next);SetCurrent(next,false);}
         }
         public static void SaveConfiguration(AudioBindings settings) {
-            lock(Gate){var next=settings.Clone();Validate(next);PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;}
+            lock(Gate){var next=settings.Clone();Validate(next);PreserveUnreadSettings();SaveBindings(SettingsPath,next);SetCurrent(next,false);}
         }
         internal static void SetDeviceHidden(AudioBindings settings,string deviceId,bool hidden) {
             ValidateDeviceId(deviceId);if(settings.HiddenDeviceIds==null)settings.HiddenDeviceIds=new List<string>();
@@ -171,7 +240,7 @@ namespace AtkBattery {
             order.RemoveAt(oldIndex);order.Insert(Math.Max(0,Math.Min(newIndex,order.Count)),deviceId);ValidateDeviceIds(order);settings.DeviceOrder=order;
         }
         internal static void UseTransientConfiguration(AudioBindings settings) {
-            lock(Gate){var next=settings.Clone();Validate(next);current=next;usingDefaults=false;}
+            lock(Gate){var next=settings.Clone();Validate(next);SetCurrent(next,false);}
         }
         static void Validate(AudioBindings settings) {
             if(settings==null||settings.SchemaVersion!=1)throw new InvalidDataException("Unsupported audio settings format");

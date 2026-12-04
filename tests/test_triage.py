@@ -60,6 +60,19 @@ def comment(body, bot=False):
 
 
 class TriageTests(unittest.TestCase):
+    def test_author_comment_supplies_missing_type_or_feedback_template(self):
+        for message, expected in ((in_app(category="界面或操作"), "triage:bug"),
+                                  (in_app(category="设备不识别"), "triage:needs-info"),
+                                  (template("无记录"), "triage:needs-info")):
+            with self.subTest(message=message):
+                payload = issue("", title="普通问题")
+                self.assertEqual(triage.decide(payload, KNOWN, [comment(message)])["label"], expected)
+                self.assertIsNone(triage.decide(payload, KNOWN, [
+                    {"body": message, "user": {"login": "someone-else", "type": "User"}},
+                    comment(message, bot=True)])["label"])
+        original = issue(in_app(category="其他"), title="普通问题")
+        self.assertEqual(triage.decide(original, KNOWN, [comment(template("无记录"))])["label"], "triage:bug")
+
     def test_issue_29_release_and_main_have_distinct_support(self):
         next_index = {"vendors": {"mchose_headset": [0x291D]}, "devices": [
             {"provider": "mchose_headset", "vendorId": 0x291D, "productId": 0x385D,
@@ -686,6 +699,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs: indexes", writing)
         self.assertIn("issues: write", writing)
         self.assertNotIn("uses: actions/checkout", writing)
+        self.assertNotIn("triage.py", indexing)
+        self.assertIn('|| release_tag=""', indexing)
+        self.assertIn('{"devices":[],"vendors":{}}', indexing)
+        self.assertIn('contents/.github/scripts/triage.py?ref=$TRIAGE_REF', writing)
+        self.assertIn('TRIAGE_REF: ${{ github.sha }}', writing)
+        self.assertNotIn('$RUNNER_TEMP/triage/triage.py', writing)
         self.assertEqual(writing.count('--known-ids-next "$RUNNER_TEMP/triage/known-ids-next.json"'), 2)
         self.assertIn("triage:in-next-release) color=0052CC", writing)
 

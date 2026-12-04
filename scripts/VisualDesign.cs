@@ -15,7 +15,7 @@ namespace AtkBatteryTray {
         internal const float ToggleWidth=30,ToggleHeight=18,ToggleKnobSize=14,ToggleInset=2;
         public const int SystemVolumeHeight=48;
         public static int SystemVolumeHeightFor(bool collapsed){return collapsed?32:SystemVolumeHeight;}
-        public static int CurrentSystemVolumeHeight {get{return SystemVolumeHeightFor(DeviceSettings.Current.VolumeCollapsed);}}
+        public static int CurrentSystemVolumeHeight {get{return SystemVolumeHeightFor(DeviceSettings.Snapshot.VolumeCollapsed);}}
         internal static RectangleF VolumeSliderRect(RectangleF card){return new RectangleF(card.X,card.Y,card.Width-36,card.Height);}
         internal static RectangleF VolumeToggleRect(RectangleF card,bool collapsed){return new RectangleF(card.Right-32,collapsed?card.Y+(card.Height-24)/2:card.Y+2,28,24);}
         internal static RectangleF VolumeChevronRect(RectangleF card,bool collapsed){return new RectangleF(card.Right-25,collapsed?card.Y+(card.Height-14)/2:card.Y+6,14,14);}
@@ -30,7 +30,8 @@ namespace AtkBatteryTray {
             return headset!=null&&headset.Connected&&(headset.ConnectionVerified||(headset.ReceiverPresent&&headset.ConnectionTimestampUtc!=DateTime.MinValue));
         }
         internal static AudioCardView AudioCardFor(HeadsetReading headset,AudioReading audio) {
-            return ShouldShowHeadset(headset)||DeviceSettings.Current.HiddenDeviceIds.Contains("native:audio")?null:UiState.AudioCard(audio,DeviceSettings.Current,headset);
+            var settings=DeviceSettings.Snapshot;
+            return ShouldShowHeadset(headset)||settings.HiddenDeviceIds.Contains("native:audio")?null:UiState.AudioCardForEndpoint(audio,settings.HeadsetEndpointId,headset);
         }
         internal static bool HasAudioCard(HeadsetReading headset,AudioReading audio){return ShouldShowHeadset(headset)||AudioCardFor(headset,audio)!=null;}
         public static Size PanelSizeFor(HeadsetReading headset){return PanelSizeFor(headset,null);}

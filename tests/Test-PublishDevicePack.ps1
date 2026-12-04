@@ -51,6 +51,7 @@ function gh {
 }
 function Invoke-WebRequest {
     param([switch]$UseBasicParsing,[string]$Uri,[string]$OutFile,[int]$TimeoutSec)
+    Assert (([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) -ne 0) 'publisher enables TLS 1.2 before HTTPS requests'
     Assert ($Uri.StartsWith('https://github.com/test-owner/test-repo/releases/download/device-pack/') -or $Uri.StartsWith('https://myfinder-feedback-relay.wushuai0802.deno.net/device-pack/v1/')) 'only expected source URLs downloaded'
     $global:downloads.Add($Uri);$name=$Uri.Split('/')[-1]
     Copy-Item -LiteralPath (Join-Path $global:remoteRoot $name) -Destination $OutFile

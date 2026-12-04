@@ -8,7 +8,7 @@ import re
 import sys
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 MARKER = "（维护者确认后发出）"
 CLASSES = {"triage:" + value for value in (
@@ -56,6 +56,19 @@ def string(value, maximum):
         raise ValueError("control character")
 
 
+def validate_link(target):
+    parsed = urlsplit(target)
+    path = unquote(parsed.path).lower()
+    segments = path.split("/")
+    if (parsed.scheme != "https" or parsed.hostname != "github.com"
+            or parsed.username is not None or parsed.port not in (None, 443)):
+        raise ValueError("non-GitHub URL")
+    if ("\\" in path or "%" in path or any(part in (".", "..") for part in segments)
+            or segments[1:3] not in (["wushuai0802", "myfinder-device-battery"],
+                                     ["jigongke", "myfinder-device-battery"])):
+        raise ValueError("unapproved GitHub repository URL")
+
+
 def validate(value):
     fields(value, ("classification", "confidence", "reasoning", "reply", "packEntry", "questions"))
     if value["classification"] not in CLASSES or value["confidence"] not in ("低", "中", "高"):
@@ -76,20 +89,15 @@ def validate(value):
             r"jscript|livescript|blob|filesystem|about|shell|mshta|powershell|tel|sms):)"
             r"[^\s<>\[\]{}\"']*", rendered):
         target = match.group(0).rstrip(".,;!?)，。；！）")
-        parsed = urlsplit(target)
-        if parsed.scheme.lower() not in ("http", "https") or parsed.hostname != "github.com" or parsed.username or parsed.port not in (None, 80, 443):
-            raise ValueError("non-GitHub URL")
-    for match in re.finditer(r"(?i)(?<!:)//([^\s/<>\"')]+)|\bwww\.([^\s/<>\"')]+)", rendered):
-        if (match.group(1) or "www." + match.group(2)).lower() != "github.com":
-            raise ValueError("non-GitHub URL")
+        validate_link(target)
+    if re.search(r"(?i)(?<!:)//[^\s/<>\"')]+|\bwww\.[^\s/<>\"')]+", rendered):
+        raise ValueError("unapproved link destination")
     # Relative/bare/encoded Markdown and HTML destinations are not approved URLs.
     destinations = re.findall(r"\]\(\s*([^\s)]+)", rendered)
     destinations += re.findall(r"(?m)^\s*\[[^\]]+\]:\s*(\S+)", rendered)
     destinations += re.findall(r"(?i)(?:href|src)\s*=\s*[\"']?([^\s\"'>]+)", rendered)
     for target in destinations:
-        parsed = urlsplit(target.strip("<>"))
-        if parsed.scheme.lower() not in ("http", "https") or parsed.hostname != "github.com":
-            raise ValueError("unapproved link destination")
+        validate_link(target.strip("<>"))
     if type(value["questions"]) is not list:
         raise ValueError("questions must be an array")
     for question in value["questions"]:

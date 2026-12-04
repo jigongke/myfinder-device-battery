@@ -8,7 +8,6 @@ using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace AtkBattery {
     // An explicit public-data projection, independent of local diagnostics.
@@ -239,6 +238,7 @@ namespace AtkBattery {
         readonly object query=new object();
         int generation;long sequence;
         Process process;
+        BoundedLinePump output;
         IntPtr job;
         bool disposed,quarantined;
         DevicePackManager packManager;
@@ -277,6 +277,7 @@ namespace AtkBattery {
             if(job!=IntPtr.Zero){var limits=new ExtendedLimits();limits.Basic.Flags=0x2000;
                 if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits)))||!AssignProcessToJobObject(job,process.Handle)){Stop();throw new IOException("Reader process lifetime protection failed.");}}
             else{Stop();throw new IOException("Reader process lifetime protection failed.");}
+            output=new BoundedLinePump(process.StandardOutput.BaseStream,524288);
             generation++;
             if(lease!=null){
                 try{var ready=ReadyCore(process,loadedPackVersion,20000,CancellationToken.None);packManager.SetLoaded(loadedPackVersion,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
@@ -333,11 +334,13 @@ namespace AtkBattery {
         }}
         WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken)){
             int budget=timeoutMilliseconds>0?timeoutMilliseconds:queryBudget;
-            var clock=Stopwatch.StartNew();var reader=child.StandardOutput;
+            BoundedLinePump reader;
+            lock(lifecycle)reader=process==child?output:null;
+            var clock=Stopwatch.StartNew();
             for(int frames=0;frames<128;frames++){
-                var line=Task.Factory.StartNew(delegate{return AppRuntime.ReadLineBounded(reader,524288);});
-                if(!line.Wait(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token)){Stop();return write==null?new WirelessSnapshot {Error="设备读取超时，保留最近数据。"}:DpiFailure(write,"DPI响应超时，结果未确认；未自动重试。",true);}
-                var snapshot=Parse(line.Result);
+                string line=null;
+                if(reader!=null&&!reader.TryRead(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token,out line)){Stop();return write==null?new WirelessSnapshot {Error="设备读取超时，保留最近数据。"}:DpiFailure(write,"DPI响应超时，结果未确认；未自动重试。",true);}
+                var snapshot=Parse(line);
                 if(!String.IsNullOrEmpty(snapshot.Error)){Stop();return write==null?snapshot:DpiFailure(write,"DPI返回结果无效，结果未确认。",true);}
                 if(snapshot.Schema==1){if(write!=null){Stop();return DpiFailure(write,"DPI返回结果不能核对，结果未确认。",true);}snapshot.Complete=true;RememberDpi(snapshot,child,currentGeneration);return snapshot;}
                 if(snapshot.RequestId!=request||snapshot.Generation!=currentGeneration)continue;
@@ -443,6 +446,7 @@ namespace AtkBattery {
         }
         bool Stop() {lock(lifecycle){
             dpiLeases.Clear();
+            if(output!=null){output.Stop();output=null;}
             if(process!=null){try{process.StandardInput.Close();}catch(InvalidOperationException){}catch(IOException){} }
             if(job!=IntPtr.Zero){CloseHandle(job);job=IntPtr.Zero;}
             if(process!=null){bool confirmed=false;try{confirmed=terminate(process);}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}

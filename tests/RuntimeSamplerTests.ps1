@@ -4,7 +4,8 @@ $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $OutputDirectory=Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) ('runtime-sampler-tests-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
-$fixtureDirectory=Join-Path $OutputDirectory ('sampler-fixtures-'+[guid]::NewGuid().ToString('N'))
+# The parent is already unique. Keep compiler and child-process paths short on Windows.
+$fixtureDirectory=Join-Path $OutputDirectory 'fixtures'
 New-Item -ItemType Directory -Path $fixtureDirectory | Out-Null
 $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $firstFixture=Join-Path $fixtureDirectory 'fixture-v1.exe';$secondFixture=Join-Path $fixtureDirectory 'fixture-v2.exe'

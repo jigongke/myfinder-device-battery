@@ -71,7 +71,7 @@ function Invoke-WatchCommand {
     }
     if ($CleanEnvironment) {
         foreach ($name in @($start.EnvironmentVariables.Keys)) {
-            if ($name -match '(?i)TOKEN|KEY|SECRET') { $start.EnvironmentVariables.Remove($name) }
+            if ($name -match '(?i)(TOKEN|KEY|SECRET|PAT|PASSWORD|AUTH|CRED|COOKIE|SESSION|^GH_|^GITHUB_)') { $start.EnvironmentVariables.Remove($name) }
         }
     }
     $process = New-Object Diagnostics.Process

@@ -74,6 +74,10 @@ internal static class DevicePackTests {
         Check(state.Current.Version==1&&state.HighestAcceptedVersion==1&&state.LastSuccessUtc==Now.AddSeconds(20)&&activation.Commits==1,"normal first upgrade");
         using(var lease=manager.OpenForStart()){Check(lease.Document.Version==1,"startup revalidates accepted pack");Reject(()=>File.WriteAllText(lease.Path,"changed"),"verified pack locked through ready handshake");}
         manager.Check(true,Now.AddHours(11),CancellationToken.None);Check(http.Requests.Count==3,"12 hour throttle");
+        var restartedHttp=new Http();
+        var restarted=DevicePackManager.ForTests(directory,restartedHttp,new Activation().Run,Now.AddHours(1),keys);
+        restarted.Check(true,Now.AddHours(1).AddSeconds(30),CancellationToken.None);
+        Check(restartedHttp.Requests.Count==0&&restarted.StateForTests.LastCheckUtc==Now.AddSeconds(20),"new store respects the persisted automatic check cooldown");
         Feed(http,key,2);manager.Check(true,Now.AddHours(12).AddSeconds(21),CancellationToken.None);state=manager.StateForTests;
         Check(state.HighestAcceptedVersion==2&&state.Previous.Version==1&&state.Current.Version==2,"upgrade retains previous");
         int before=http.Requests.Count;http.Add(DevicePackTrust.Mirror+"device-pack-v1-latest.json",Bytes(Pointer(2,Bytes(Pack(2)))));manager.Check(false,Now.AddHours(13),CancellationToken.None);
@@ -129,7 +133,38 @@ internal static class DevicePackTests {
         using(var entered=new ManualResetEvent(false))using(var release=new ManualResetEvent(false)){
             http.Add(DevicePackTrust.Mirror+"device-pack-v1-latest.json",delegate(CancellationToken token){entered.Set();if(!release.WaitOne(5000))throw new TimeoutException();return new UpdateResponse(200,new MemoryStream(Bytes(Pointer(1,Bytes(Pack(1))))),-1,null,null);});
             http.Add(DevicePackTrust.Mirror+"device-pack-v1-1.json",Bytes(Pack(1)));http.Add(DevicePackTrust.Mirror+"device-pack-v1-1.json.sig",Sign(Bytes(Pack(1)),key));
-            var running=Task.Factory.StartNew(()=>first.Check(false,Now,CancellationToken.None));try{Check(entered.WaitOne(5000),"first check entered");second.Check(false,Now,CancellationToken.None);Check(secondHttp.Requests.Count==0,"global check single flight");}finally{release.Set();}Check(running.Wait(5000),"single flight releases");
+            var running=Task.Factory.StartNew(()=>first.Check(false,Now,CancellationToken.None));try{
+                Check(entered.WaitOne(5000),"first check entered");
+                first.Check(false,Now,CancellationToken.None);
+                Check(http.Requests.Count==1,"same store suppresses overlapping checks");
+                second.Check(false,Now,CancellationToken.None);
+                Check(secondHttp.Requests.Count==2,"independent stores can check concurrently");
+            }finally{release.Set();}Check(running.Wait(5000),"single flight releases");
+        }
+    }
+    static void AutomaticChecks(string root,IDictionary<string,string> keys){
+        var http=new Http();
+        var manager=Manager(Path.Combine(root,"auto-setting"),http,new Activation(),keys);
+        using(var entered=new ManualResetEvent(false))using(var controller=new DevicePackController(manager)){
+            http.Add(DevicePackTrust.Mirror+"device-pack-v1-latest.json",delegate(CancellationToken token){
+                entered.Set();
+                if(!token.WaitHandle.WaitOne(5000))throw new TimeoutException();
+                token.ThrowIfCancellationRequested();
+                throw new InvalidOperationException();
+            });
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {AutoCheckUpdates=false});
+            Check(!controller.Check(true)&&http.Requests.Count==0,"disabled settings prevent queueing an automatic check");
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {AutoCheckUpdates=true});
+            Check(controller.Check(true)&&entered.WaitOne(5000),"enabled settings start an automatic check");
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {AutoCheckUpdates=false});
+            controller.ConfigurationChanged();
+            Check(SpinWait.SpinUntil(()=>manager.StateForTests.Result=="pack_cancelled",5000)&&http.Requests.Count==1,"disabling automatic checks cancels the in-flight request before fallback");
+        }
+        var manualHttp=new Http();
+        var manual=Manager(Path.Combine(root,"manual-setting"),manualHttp,new Activation(),keys);
+        using(var controller=new DevicePackController(manual)){
+            Check(controller.Check(false),"manual checks can still be queued with automatic checks disabled");
+            Check(SpinWait.SpinUntil(()=>manual.StateForTests.Result=="fixture_no_response",5000)&&manualHttp.Requests.Count==2,"manual check reaches the fake transport");
         }
     }
     static string MakeWorker(string root,string name){string directory=Path.Combine(root,name);Directory.CreateDirectory(Path.Combine(directory,"runtime"));File.Copy(Assembly.GetExecutingAssembly().Location,Path.Combine(directory,"runtime","python.exe"));File.WriteAllText(Path.Combine(directory,"server.py"),"# Offline fake; never imports or probes hardware.");return directory;}
@@ -261,7 +296,7 @@ internal static class DevicePackTests {
                 Reject(()=>DevicePackTrust.Verify(raw,Bytes(Convert.ToBase64String(key.SignData(raw,CryptoConfig.MapNameToOID("SHA256")))),keys),"unprefixed signature rejected");
                 Reject(()=>DevicePackTrust.Verify(raw,Bytes(" "+Encoding.UTF8.GetString(sig)),keys),"signature is exactly one base64 line");
                 Reject(()=>DevicePackSigning.Verify(raw,sig),"production keyring cannot use injected test key");
-                SecurityAndLifecycle(root,key,keys);SingleFlight(root,key,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
+                SecurityAndLifecycle(root,key,keys);SingleFlight(root,key,keys);AutomaticChecks(root,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
             }
             var card=new WirelessDevice {Name="Pack mouse",Kind="mouse",Provider="razer",ModelSource="pack"};var report=new FeedbackReport("1.3.6","Windows",new[]{card},new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0],"型号数据包：1 | 来源：镜像");
             Check(report.FullText.Contains("型号数据包：1")&&report.FullText.Contains("来自数据包，待验证"),"feedback includes pack and card provenance");

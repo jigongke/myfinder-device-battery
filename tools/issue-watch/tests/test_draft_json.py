@@ -17,7 +17,9 @@ class ValidationTests(unittest.TestCase):
 
     def test_valid_and_github_link(self):
         helper.validate(self.result)
-        self.result["reply"] += " https://github.com/test/repo/issues/1"
+        self.result["reply"] += " https://github.com/wushuai0802/myfinder-device-battery/issues/1"
+        helper.validate(self.result)
+        self.result["reply"] += " [归档仓库](https://github.com/jigongke/myfinder-device-battery)"
         helper.validate(self.result)
 
     def test_device_feedback_and_colons(self):
@@ -25,8 +27,8 @@ class ValidationTests(unittest.TestCase):
         self.result["reply"] += "\n设备 ID：1D57:FA60，Usage Page/Usage：0001:0002。"
         self.result["reply"] += "\n提示：请在 12:30 重试。Note: x；VVVV:PPPP、UUUU:UUUU。"
         helper.validate(self.result)
-        for text in ("ABCD:EF01", "abcd:ef01", "Note:x", "提示: x", "Profile: x", "Metadata: x", "https://github.com/test/repo",
-                     "[说明](https://github.com/test/repo)", '<a href="https://github.com/test/repo">说明</a>'):
+        for text in ("ABCD:EF01", "abcd:ef01", "Note:x", "提示: x", "Profile: x", "Metadata: x", "https://github.com/wushuai0802/myfinder-device-battery",
+                     "[说明](https://github.com/wushuai0802/myfinder-device-battery)", '<a href="https://github.com/wushuai0802/myfinder-device-battery">说明</a>'):
             candidate = copy.deepcopy(self.result)
             candidate["reply"] += "\n" + text
             with self.subTest(text=text):
@@ -71,6 +73,19 @@ class ValidationTests(unittest.TestCase):
             candidate["reply"] += "\n" + link
             with self.subTest(link=link), self.assertRaises(ValueError):
                 helper.validate(candidate)
+
+    def test_requires_https_and_trusted_repository_path(self):
+        for url in ("http://github.com/wushuai0802/myfinder-device-battery",
+                    "https://github.com/other/repo/issues/1",
+                    "https://github.com/attacker/malware/issues/1",
+                    "https://github.com/jigongke/myfinder-device-battery-copy",
+                    "https://github.com/jigongke/myfinder-device-battery/%2e%2e/other",
+                    "https://github.com/jigongke/myfinder-device-battery%5c..%5cother",
+                    "//github.com/jigongke/myfinder-device-battery"):
+            for link in (url, f"[说明]({url})", f'<a href="{url}">说明</a>'):
+                candidate = {**self.result, "reply": self.result["reply"] + "\n" + link}
+                with self.subTest(link=link), self.assertRaises(ValueError):
+                    helper.validate(candidate)
 
     def test_pack(self):
         self.result["classification"] = "triage:pack-candidate"

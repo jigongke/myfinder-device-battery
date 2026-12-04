@@ -214,9 +214,38 @@ namespace InstallerTests {
     Assert (Test-Path -LiteralPath $unknown) 'program removal preserves unknown files in the install directory'
     Assert ([IO.File]::ReadAllText($modified) -ceq 'user modified installed file') 'program removal preserves user-modified owned files'
     Assert (Test-Path -LiteralPath $settings) 'program removal keeps personal settings by default'
+    $run=Join-Path $data 'updates\1.3.6\run-00000000000000000000000000000000\package'
+    New-Item -ItemType Directory -Path $run,(Join-Path $data 'device-pack\current') -Force|Out-Null
+    $ownedData=@('update-state.json','update-result.json','update.log','updates\pkg.zip',
+        'updates\1.3.6\run-00000000000000000000000000000000\package\package-manifest.json',
+        'device-pack\state.json','device-pack\current\device-pack-v1-1.json','device-pack\current\device-pack-v1-1.json.sig')
+    foreach($path in $ownedData){[IO.File]::WriteAllText((Join-Path $data $path),'fixture')}
+    $cacheNote=Join-Path $data 'device-pack\personal.txt';[IO.File]::WriteAllText($cacheNote,'keep')
     Uninstall-DeviceBatteryStartup -SourceRoot $source -DataDirectory $data -StartupDirectory $startup -ProgramsDirectory $programs -RemoveData|Out-Null
     Assert (-not (Test-Path -LiteralPath $settings)) 'explicit data removal deletes known app setting files'
     Assert (Test-Path -LiteralPath $unknownData) 'explicit data removal never recursively clears user files'
+    foreach($path in $ownedData){Assert (-not (Test-Path -LiteralPath (Join-Path $data $path))) ('data removal deletes '+$path)}
+    Assert (-not (Test-Path -LiteralPath (Join-Path $data 'updates'))) 'empty updates tree is removed'
+    Assert (Test-Path -LiteralPath $cacheNote) 'unrecognized files inside cache folders are preserved'
+
+    $linksData=Join-Path $fixtureRoot 'linked caches'
+    $updatesCache=Join-Path $linksData 'updates'
+    New-Item -ItemType Directory -Path $updatesCache -Force|Out-Null
+    $nestedLink=Join-Path $updatesCache 'linked'
+    $cacheLink=Join-Path $linksData 'device-pack'
+    New-Item -ItemType Junction -Path $nestedLink,$cacheLink -Target $foreignDirectory|Out-Null
+    [IO.File]::WriteAllText((Join-Path $updatesCache 'pkg.zip'),'fixture')
+    [IO.File]::WriteAllText((Join-Path $foreignDirectory 'state.json'),'keep')
+    try {
+        Uninstall-DeviceBatteryStartup -SourceRoot $source -DataDirectory $linksData -StartupDirectory $startup -ProgramsDirectory $programs -RemoveData|Out-Null
+        Assert (Test-Path -LiteralPath (Join-Path $updatesCache 'pkg.zip')) 'nested reparse point leaves the cache intact'
+        Assert ([IO.File]::ReadAllText((Join-Path $foreignDirectory 'state.json')) -ceq 'keep') 'a linked cache never deletes files in its target'
+    } finally {
+        [IO.Directory]::Delete($nestedLink)
+        [IO.Directory]::Delete($cacheLink)
+    }
+    Uninstall-DeviceBatteryStartup -SourceRoot $source -DataDirectory $linksData -StartupDirectory $startup -ProgramsDirectory $programs -RemoveData|Out-Null
+    Assert (-not (Test-Path -LiteralPath $linksData)) 'empty application data root is removed'
     Write-Output ('PASS '+$script:passed+' installer tests on PowerShell '+$PSVersionTable.PSVersion+'; real known folders and registry unchanged')
 } finally {
     Stop-Fixture $uiProcess

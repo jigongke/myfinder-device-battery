@@ -54,7 +54,7 @@ namespace AtkBattery {
     internal sealed class DevicePackManager {
         readonly object gate=new object();readonly string root;readonly IUpdateTransport http;readonly IDictionary<string,string> keys;
         readonly Func<string,long,Func<string>,CancellationToken,bool> activate;readonly DateTime started;
-        DevicePackState state=new DevicePackState();bool valid=true,checkedThisSession;static int checking;
+        DevicePackState state=new DevicePackState();bool valid=true;int checking;
         internal DevicePackManager(string directory,IUpdateTransport transport,Func<string,long,Func<string>,CancellationToken,bool> activation,DateTime start)
             :this(directory,transport,activation,start,DevicePackTrust.Keys()){}
         DevicePackManager(string directory,IUpdateTransport transport,Func<string,long,Func<string>,CancellationToken,bool> activation,DateTime start,IDictionary<string,string> trust){
@@ -147,8 +147,11 @@ namespace AtkBattery {
             if(Interlocked.CompareExchange(ref checking,1,0)!=0)return;
             DevicePackRecord candidate=null;bool promoted=false;string stage=null;
             try{
-                lock(gate){if(!valid||automatic&&(!checkedThisSession?now<started.AddSeconds(20):now<state.LastCheckUtc.AddHours(12)))return;
-                    checkedThisSession=true;state.LastCheckUtc=now;state.Result="pack_checking";Save();}
+                lock(gate){
+                    if(!valid||token.IsCancellationRequested||
+                        (automatic&&(now<started.AddSeconds(20)||(state.LastCheckUtc!=DateTime.MinValue&&now<state.LastCheckUtc.AddHours(12)))))return;
+                    state.LastCheckUtc=now;state.Result="pack_checking";Save();
+                }
                 byte[] raw=null,sig=null;string lastError="pack_check_failed";
                 foreach(string source in new[]{DevicePackTrust.Mirror,DevicePackTrust.GitHub}){
                     token.ThrowIfCancellationRequested();

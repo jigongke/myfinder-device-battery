@@ -161,6 +161,17 @@ class PulsarTest(unittest.TestCase):
         P.hid = types.SimpleNamespace(device=self.bus.device_class())
         return self.bus
 
+    def test_inventory_output_length_skips_fallback_probe(self):
+        bus = self.one_receiver(replies=[reply(78)])
+        for collection in bus.cols:
+            collection.info["output_report_length"] = P.PAYLOAD_LEN
+
+        def unexpected_probe(path):
+            self.fail(f"caps already present for {path!r}")
+
+        P.output_length = unexpected_probe
+        self.assertEqual(P.PulsarProvider().poll()[0].level, 78)
+
     def test_the_r1_pro_max_receiver_is_read(self):
         bus = self.one_receiver(replies=[reply(78, 0, 3900)])
         provider = P.PulsarProvider()

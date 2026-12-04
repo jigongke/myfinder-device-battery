@@ -36,8 +36,6 @@ feature report gets the request; if Windows gives no sizes, nothing is sent.
 """
 from __future__ import annotations
 
-import ctypes
-import sys
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -47,6 +45,8 @@ except ImportError:              # pragma: no cover
     hid = None
 
 from . import hidlist
+from topology import report_lengths
+
 from .base import DeviceStatus, Provider, hexdump, log
 from .wlmouse import QUERY, parse_feature
 
@@ -150,49 +150,13 @@ def parse_old(resp) -> Tuple[Optional[int], Optional[bool]]:
     return None, None
 
 
-class _HIDP_CAPS(ctypes.Structure):
-    _fields_ = [("Usage", ctypes.c_ushort), ("UsagePage", ctypes.c_ushort),
-                ("InputReportByteLength", ctypes.c_ushort),
-                ("OutputReportByteLength", ctypes.c_ushort),
-                ("FeatureReportByteLength", ctypes.c_ushort),
-                ("Reserved", ctypes.c_ushort * 17),
-                ("NumberLinkCollectionNodes", ctypes.c_ushort),
-                ("NumberInputButtonCaps", ctypes.c_ushort),
-                ("NumberInputValueCaps", ctypes.c_ushort),
-                ("NumberInputDataIndices", ctypes.c_ushort),
-                ("NumberOutputButtonCaps", ctypes.c_ushort),
-                ("NumberOutputValueCaps", ctypes.c_ushort),
-                ("NumberOutputDataIndices", ctypes.c_ushort),
-                ("NumberFeatureButtonCaps", ctypes.c_ushort),
-                ("NumberFeatureValueCaps", ctypes.c_ushort),
-                ("NumberFeatureDataIndices", ctypes.c_ushort)]
-
-
 def feature_length(path) -> Optional[int]:
-    """FeatureReportByteLength of one HID collection, or None when Windows does not
-    give it. The handle is opened with no access rights (query only), so this does
-    not send anything to the device."""
-    if sys.platform != "win32":
-        return None
-    p = path.decode("utf-8", "ignore") if isinstance(path, (bytes, bytearray)) else str(path)
-    k32, hidd = ctypes.windll.kernel32, ctypes.windll.hid
-    k32.CreateFileW.restype = ctypes.c_void_p
-    handle = k32.CreateFileW(p, 0, 3, None, 3, 0, None)     # no access, share r/w, open existing
-    if handle in (None, ctypes.c_void_p(-1).value):
-        return None
-    try:
-        pp = ctypes.c_void_p()
-        if not hidd.HidD_GetPreparsedData(ctypes.c_void_p(handle), ctypes.byref(pp)):
-            return None
-        try:
-            caps = _HIDP_CAPS()
-            if hidd.HidP_GetCaps(pp, ctypes.byref(caps)) != 0x00110000:    # HIDP_STATUS_SUCCESS
-                return None
-            return caps.FeatureReportByteLength
-        finally:
-            hidd.HidD_FreePreparsedData(pp)
-    finally:
-        k32.CloseHandle(ctypes.c_void_p(handle))
+    return report_lengths(path)[1]
+
+
+def _inventory_feature_length(info):
+    length = info.get("feature_report_length")
+    return length if length is not None else feature_length(info["path"])
 
 
 class GWolvesProvider(Provider):
@@ -251,7 +215,7 @@ class GWolvesProvider(Provider):
         if path is None or all(d["path"] != path for d in ifaces):
             path = None
             for d in ifaces:
-                n = feature_length(d["path"])
+                n = _inventory_feature_length(d)
                 self._diag.append(f"  iface={d.get('interface_number')} usage="
                                   f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x} "
                                   f"feature length={n}")
@@ -326,7 +290,8 @@ class GWolvesProvider(Provider):
                 break
         if reading is not None:
             self._model_last[model] = (reading[0], reading[1], time.time())
-            return DeviceStatus(key, name, reading[0], reading[1], True, "gwolves", kind="mouse")
+            return DeviceStatus(key, name, reading[0], reading[1], True, "gwolves", kind="mouse",
+                                via="wired" if MODELS[pid][3] else "receiver")
         last = self._model_last.get(model)
         if last and time.time() - last[2] < ASLEEP_KEEP:
             return DeviceStatus(key, name, last[0], last[1], False, "gwolves", kind="mouse")

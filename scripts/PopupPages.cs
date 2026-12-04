@@ -52,7 +52,7 @@ namespace AtkBatteryTray {
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
         internal static Color Blue(bool dark){return ThemePalette.Current(dark).Accent;}
         internal static Color SelectedForeground(bool dark){return ThemePalette.Current(dark).SelectedForeground;}
-        internal static bool Reduced {get{return DeviceSettings.Current.ReducedMotion||!System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled;}}
+        internal static bool Reduced {get{return DeviceSettings.Snapshot.ReducedMotion||!System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled;}}
         static PopupControl Row(int id,string text,string value=null,string icon=null){return new PopupControl {Id=id,Text=text,Value=value,Icon=icon};}
         static PopupControl Info(string text,string value){var row=Row(-1,text,value);row.Information=true;row.ActionKey="info:"+text;return row;}
         static PopupControl Section(string text){var row=Info(text,null);row.Section=true;return row;}
@@ -63,7 +63,7 @@ namespace AtkBatteryTray {
         static string FixedTrayName(TrayContext owner,string id){var device=TrayDevices(owner).Find(delegate(WirelessCard card){return card.Id==id;});return "固定："+(device==null?"已断开的设备":device.Name);}
         static string TrayRule(TrayContext owner,string source,string deviceId){return !String.IsNullOrEmpty(deviceId)?FixedTrayName(owner,deviceId):source=="active"?"当前使用的设备":source=="auto"?"自动":source=="mouse"?"鼠标优先":source=="headset"?"耳机优先":source=="keyboard"?"键盘优先":"最低电量";}
         static PopupControl GroupRow(string action,string text,string groupId,string value=null){var row=Row(610+Array.IndexOf(new[]{"add","rename","rules","members","delete","confirm-delete","rule","member","group-pin","group"},action),text,value);row.ActionKey="tray:"+action;row.GroupKey=groupId;return row;}
-        static List<WirelessCard> MemberDevices(TrayContext owner,AudioBindings pref){
+        static List<WirelessCard> MemberDevices(TrayContext owner,DeviceSettingsSnapshot pref){
             var cards=WirelessLayout.Build(owner,0,100000,true).All.FindAll(delegate(WirelessCard card){return card.Id!="empty"&&!card.AudioOnly&&card.Id!="native:audio";});
             foreach(var group in pref.TrayGroups)foreach(string id in group.Members)if(!cards.Exists(delegate(WirelessCard card){return card.Id==id;})){
                 string alias;string name=id=="native:mouse"?pref.MouseAlias:id=="native:headset"?pref.HeadsetAlias:pref.DeviceAliases.TryGetValue(id,out alias)?alias:"已断开的设备";
@@ -72,7 +72,7 @@ namespace AtkBatteryTray {
             return cards;
         }
         internal static List<PopupControl> Build(TrayContext owner,PopupNavigation nav,bool headset,WirelessLayout wireless=null) {
-            var rows=new List<PopupControl>();int preferenceSplit=0;var pref=DeviceSettings.Current;var audio=nav.AudioDeviceKey!=null&&!owner.AudioControlsAvailable?null:owner.Audio;
+            var rows=new List<PopupControl>();int preferenceSplit=0;var pref=DeviceSettings.Snapshot;var audio=nav.AudioDeviceKey!=null&&!owner.AudioControlsAvailable?null:owner.Audio;
             var audioPref=DeviceSettings.ForAudioDevice(nav.AudioDeviceKey);
             if(nav.Page==PopupPage.Main&&owner.UseWirelessLayout)return WithIdentity(BuildWireless(owner,wireless??WirelessLayout.Build(owner,nav.DeviceScroll,520),nav),nav,owner);
             if(nav.Page==PopupPage.Main) {
@@ -136,21 +136,21 @@ namespace AtkBatteryTray {
                 rows.Add(Row(224,"图标样式",pref.TrayIconStyle=="device"?"设备图标":"数字"));
                 if(nav.TrayHint){var hint=Info(TrayConfiguration.HiddenIconHint,null);hint.WrapText=true;rows.Add(hint);}
             }else if(nav.Page==PopupPage.TrayGroup){
-                var group=TrayConfiguration.Find(pref,nav.TrayGroupKey);
+                var group=pref.FindTrayGroup(nav.TrayGroupKey);
                 if(group==null)rows.Add(Info("包含其余所有设备",null));else rows.Add(GroupRow("rename","名称",group.Id,group.Name));
                 rows.Add(GroupRow("rules","显示规则",nav.TrayGroupKey,TrayRule(owner,group==null?pref.TraySource:group.Source,group==null?pref.TrayDeviceId:group.DeviceId)));
                 if(group!=null){rows.Add(GroupRow("members","包含的设备",group.Id,group.Members.Count+" 台"));rows.Add(GroupRow("delete","删除此图标",group.Id));}
             }else if(nav.Page==PopupPage.TrayRules){
-                var group=TrayConfiguration.Find(pref,nav.TrayGroupKey);
+                var group=pref.FindTrayGroup(nav.TrayGroupKey);
                 if(group!=null){
                     foreach(string source in new[]{"active","lowest"}){var rule=GroupRow("rule",source=="active"?"当前使用的设备":"最低电量",group.Id);rule.Id=620+rows.Count;rule.TargetToken=source;rule.Selected=String.IsNullOrEmpty(group.DeviceId)&&group.Source==source;if(source=="active")rule.Detail="只识别鼠标，其他设备按最低电量";rows.Add(rule);}
                     foreach(var device in MemberDevices(owner,pref))if(group.Members.Contains(device.Id)){var pin=GroupRow("group-pin","固定："+device.Name,group.Id);pin.Id=4000+rows.Count;pin.DeviceKey=device.Id;pin.Selected=group.DeviceId==device.Id;rows.Add(pin);}
                 }
             }else if(nav.Page==PopupPage.TrayMembers){
-                var group=TrayConfiguration.Find(pref,nav.TrayGroupKey);
+                var group=pref.FindTrayGroup(nav.TrayGroupKey);
                 if(group!=null)foreach(var device in MemberDevices(owner,pref)){
                     var member=GroupRow("member",device.Name,group.Id);member.Id=5000+rows.Count;member.DeviceKey=device.Id;member.Selected=group.Members.Contains(device.Id);
-                    string current=TrayConfiguration.Owner(pref,device.Id);if(current!=group.Id)member.Detail="当前在："+TrayConfiguration.Name(pref,current);rows.Add(member);
+                    string current=pref.TrayGroupOwner(device.Id);if(current!=group.Id)member.Detail="当前在："+pref.TrayGroupName(current);rows.Add(member);
                 }
             }else if(nav.Page==PopupPage.ConfirmTrayDelete){
                 var note=Info("删除此图标后，包含的设备将回到托盘图标 1",null);note.WrapText=true;rows.Add(note);
@@ -276,9 +276,20 @@ namespace AtkBatteryTray {
             rows.Insert(0,new PopupControl {Id=6,Text="返回",Rect=new RectangleF(8,5,34,34)});
             return WithIdentity(rows,nav,owner);
         }
+        sealed class RowTextMeasurement {
+            readonly Bitmap bitmap=new Bitmap(1,1);
+            internal readonly Graphics Graphics;
+            internal readonly Font Font=new Font("Microsoft YaHei UI",11.5f,FontStyle.Regular,GraphicsUnit.Pixel);
+            internal RowTextMeasurement(){Graphics=Graphics.FromImage(bitmap);}
+        }
+        [ThreadStatic] static RowTextMeasurement rowTextMeasurement;
+        static RowTextMeasurement RowText {get{return rowTextMeasurement??(rowTextMeasurement=new RowTextMeasurement());}}
         static float RowHeight(PopupControl row) {
             float height=row.Section?24:row.Slider?54:!String.IsNullOrEmpty(row.Detail)?26+18*row.Detail.Split('\n').Length:34;
-            if(row.WrapText)using(var bitmap=new Bitmap(1,1))using(var g=Graphics.FromImage(bitmap))using(var font=new Font("Microsoft YaHei UI",11.5f,FontStyle.Regular,GraphicsUnit.Pixel))height=Math.Max(height,(float)Math.Ceiling(g.MeasureString(WrappedText(row),font,new SizeF(211,1000)).Height)+12);
+            if(row.WrapText){
+                var measure=RowText;
+                height=Math.Max(height,(float)Math.Ceiling(measure.Graphics.MeasureString(WrappedText(row),measure.Font,new SizeF(211,1000)).Height)+12);
+            }
             return height;
         }
         static int PageHeight(List<PopupControl> rows,int start,int count,int buttons) {
@@ -377,7 +388,7 @@ namespace AtkBatteryTray {
                         var audio=owner.Audio;bool enabled=audio!=null&&(id==100?audio.SpeakerAvailable:id==101?audio.HeadsetAvailable:audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue);
                         rows.Add(new PopupControl {Id=id,Text=id==100?"输出到扬声器":id==101?"输出到耳机":"Windows麦克风静音",Rect=hit,Enabled=enabled,DeviceKey=card.Id});
                     }
-                    if(card.AudioOnly)QualifyAudioCard(rows,UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices));
+                    if(card.AudioOnly)QualifyAudioCard(rows,UiState.AudioCardForEndpoint(owner.Audio,DeviceSettings.Snapshot.HeadsetEndpointId,owner.Headset,owner.WirelessDevices));
                 }else {
                     int index=layout.All.IndexOf(card);
                     rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Rect=new RectangleF(10,card.Top+6,150,44),DeviceKey=card.Id,Enabled=card.Id!="empty"});
@@ -400,7 +411,7 @@ namespace AtkBatteryTray {
         }
         internal static string Title(PopupNavigation nav) {
             if(nav.Page==PopupPage.TrayIcons)return "托盘图标";
-            if(nav.Page==PopupPage.TrayGroup)return TrayConfiguration.Name(DeviceSettings.Current,nav.TrayGroupKey);
+            if(nav.Page==PopupPage.TrayGroup)return DeviceSettings.Snapshot.TrayGroupName(nav.TrayGroupKey);
             if(nav.Page==PopupPage.TrayRules)return "显示规则";
             if(nav.Page==PopupPage.TrayMembers)return "包含的设备";
             if(nav.Page==PopupPage.ConfirmTrayDelete)return "删除此图标？";
@@ -478,7 +489,7 @@ namespace AtkBatteryTray {
                     DrawToggle(g,rect,row.Checked,row.Enabled,dark,row.Id==102);
                 }else if(row.WrapText) {
                     InteractionLayout.Include(InteractionLayout.LabelBounds(g,WrappedText(row),new RectangleF(x,rect.Y+6,rect.Right-x-23,rect.Height-12),11.5f,false,StringAlignment.Near,StringTrimming.None,true));
-                    using(var font=new Font("Microsoft YaHei UI",11.5f,FontStyle.Regular,GraphicsUnit.Pixel))using(var brush=new SolidBrush(color))using(var format=new StringFormat {LineAlignment=StringAlignment.Center})g.DrawString(WrappedText(row),font,brush,new RectangleF(x,rect.Y+6,rect.Right-x-23,rect.Height-12),format);
+                    using(var brush=new SolidBrush(color))using(var format=new StringFormat {LineAlignment=StringAlignment.Center})g.DrawString(WrappedText(row),RowText.Font,brush,new RectangleF(x,rect.Y+6,rect.Right-x-23,rect.Height-12),format);
                 }else {
                     float textWidth=String.IsNullOrEmpty(row.Value)?rect.Right-x-23:Math.Min(105,rect.Right-x-90);
                     VisualDesign.DrawLabel(g,row.Text,new RectangleF(x,rect.Y+(String.IsNullOrEmpty(row.Detail)?0:1),textWidth,String.IsNullOrEmpty(row.Detail)?rect.Height:22),11.5f,false,row.Id==204&&!(VisualDesign.HighContrast&&highlighted)?ThemePalette.LevelColor(10,dark):color,StringAlignment.Near);
