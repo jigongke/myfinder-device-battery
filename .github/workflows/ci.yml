@@ -21,6 +21,8 @@ jobs:
         run: python -I -B -m unittest discover -s ./engine/tests -q
       - name: Run engine bridge regressions without hidapi
         run: python -I -B -m unittest discover -s ./tests -p 'test_*.py' -q
+      - name: Run issue-watch draft validation
+        run: python -I -B -m unittest discover -s ./tools/issue-watch/tests -p 'test_*.py' -q
   windows:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -29,6 +31,9 @@ jobs:
       - name: Build and run isolated checks
         shell: powershell
         run: ./scripts/Build.ps1 -OutputDirectory "$env:RUNNER_TEMP/device-battery-build"
+      - name: Run issue-watch offline integration tests
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\issue-watch\Test-IssueWatch.ps1
       - name: Measure isolated rendering and repeated interaction lifecycle
         shell: powershell
         run: ./tests/Run-Performance.ps1 -OutputDirectory "$env:RUNNER_TEMP/device-battery-performance" -Animate

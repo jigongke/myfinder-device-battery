@@ -19,6 +19,13 @@ import time
 from collections import Counter
 from dataclasses import asdict, replace
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+if __name__ == "__main__":
+    # The packaged and source entry points both run in isolated Python mode.
+    engine = str(Path(__file__).resolve().parent)
+    if engine not in sys.path:
+        sys.path.insert(0, engine)
 
 from device_pack import EMPTY_PACK, load_pack, parse_pack
 
@@ -91,23 +98,57 @@ def public_id(key):
     return "device-" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:24]
 
 
-def suppress_old_connections(devices):
+RECEIVER_WORDS = re.compile(r"(?<!\w)(?:dongle|receiver|wireless|2\.4\s*g(?:hz)?)(?!\w)|接收器")
+WIRED_WORDS = re.compile(r"(?<!\w)wired(?!\w)|有线")
+GENERIC_RECEIVER = re.compile(
+    r"(?:(?:usb|wireless mouse(?: [0-9]+k)?)\s+)?(?:dongle(?:-[a-z])?|receiver|接收器|2\.4\s*g(?:hz)?)")
+
+
+def suppress_old_connections(devices, receiver_ids=()):
     """Presentation only. Complete-link groups protect current cards and slots."""
+    def model(device):
+        name = clean_name(device.get("name")).casefold()
+        base = WIRED_WORDS.sub(" ", RECEIVER_WORDS.sub(" ", name))
+        base = re.sub(r"\(\s*\)|\[\s*\]|（\s*）", " ", base)
+        transport = (device.get("transport") or "").casefold()
+        wired = WIRED_WORDS.search(name) is not None or transport in {"usb", "wired"}
+        receiver = not wired and (RECEIVER_WORDS.search(name) is not None or device["id"] in receiver_ids
+                                  or transport in {"receiver", "dongle", "2.4g", "2.4 ghz"})
+        return (" ".join(base.strip(" -_/").split()), receiver, wired,
+                bool(GENERIC_RECEIVER.fullmatch(name.strip())))
+
+    models = {device["id"]: model(device) for device in devices}
+
     def same(a, b):
         if (a.get("provider") != b.get("provider") or a.get("kind") != b.get("kind")
                 or not a.get("physicalId") or not b.get("physicalId")
-                or a["physicalId"] == b["physicalId"]
-                or a.get("percent") is None or b.get("percent") is None
-                or abs(a["percent"] - b["percent"]) > 5
-                or a.get("measurementState") == b.get("measurementState") == "current"):
+                or a["physicalId"] == b["physicalId"]):
             return False
-        names = [clean_name(d.get("name")).casefold() for d in (a, b)]
-        return names[0] == names[1] or any(re.search(r"dongle|receiver|接收器|wireless mouse|2\.4g", n) for n in names)
+        a_model, a_receiver, a_wired, a_generic = models[a["id"]]
+        b_model, b_receiver, b_wired, b_generic = models[b["id"]]
+        same_model = bool(a_model) and a_model == b_model
+        if same_model:
+            for candidate, wired, other, receiver in ((a, a_wired, b, b_receiver), (b, b_wired, a, a_receiver)):
+                if candidate.get("charging") is not True:
+                    continue
+                if receiver and wired and candidate.get("measurementState") == "current":
+                    return True
+                if other.get("charging") is not True and (
+                        receiver or other.get("online") is False or other.get("measurementState") in {"offline", "cached"}):
+                    return True
+        # Preserve the narrow legacy rule for receiver names that contain no model.
+        return ((same_model or a_generic or b_generic)
+                and a.get("percent") is not None and b.get("percent") is not None
+                and abs(a["percent"] - b["percent"]) <= 5
+                and not a.get("measurementState") == b.get("measurementState") == "current")
 
     def rank(d):
         stamp = valid_time(d.get("confirmedAtUtc"))
         time_value = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else 0
-        return (d.get("measurementState") != "current", -time_value, d["id"])
+        charging = d.get("charging") is True
+        current = d.get("measurementState") == "current"
+        wired = models[d["id"]][2]
+        return (not charging, not (charging and current and wired), not current, -time_value, d["id"])
 
     groups = []
     hidden = set()
@@ -309,7 +350,8 @@ def normalise(status, previous, now, cached=False):
         "charging": charging, "chargingKnown": charging is not None,
         "online": online, "connectionState": ("connected" if online else "disconnected") if connection_known else "unconfirmed",
         "fresh": fresh, "approximate": bool(status.approx), "provider": status.source or "unknown",
-        "transport": "Bluetooth" if status.via == "bluetooth" or system else "USB / 2.4G",
+        "transport": ("Bluetooth" if status.via == "bluetooth" or system else
+                      "2.4G" if status.via == "receiver" else "USB" if status.via == "wired" else "USB / 2.4G"),
         "confirmedAtUtc": confirmed, "measuredAtUtc": measured if not system else None,
         "queriedAtUtc": queried,
         "connectionCheckedAtUtc": now if connection_known else old.get("connectionCheckedAtUtc"),
@@ -591,16 +633,19 @@ class BatteryEngine:
         # Metadata is derived only from the already discovered inventory, and
         # added to outgoing copies. Ambiguous models have no public VID:PID.
         public_devices = []
+        receiver_ids = set()
         for device in devices:
             device = dict(device)
             infos = self._inventory_groups.get(self.physical_by_id.get(device["id"]), [])
+            if any(RECEIVER_WORDS.search((info.get("product_string") or "").casefold()) for info in infos):
+                receiver_ids.add(device["id"])
             models = {(d.get("vendor_id"), d.get("product_id")) for d in infos}
             if len(models) == 1:
                 vid, pid = next(iter(models))
                 if all(type(v) is int and 0 <= v <= 65535 for v in (vid, pid)):
                     device.update(vendorId=vid, productId=pid)
             public_devices.append(device)
-        devices, suppressed = suppress_old_connections(public_devices)
+        devices, suppressed = suppress_old_connections(public_devices, receiver_ids)
         health = [dict(value, physicalId=public_id(key.split("|", 1)[1]) if "|" in key else
                        key[len("topology:"):] if key.startswith("topology:device-")
                        and valid_public_target(key[len("topology:"):]) else None)

@@ -28,6 +28,7 @@ function Invoke-PackCheck([string[]]$Arguments) {
 }
 function Get-PackFile([string]$Base,[string]$Name,[string]$Directory,[int]$Limit) {
     $path=Join-Path $Directory $Name
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -Uri ($Base+$Name) -OutFile $path -TimeoutSec 30 | Out-Null
     if((Get-Item -LiteralPath $path).Length -gt $Limit){throw 'Downloaded device-pack file exceeds its limit.'}
     return $path

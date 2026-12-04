@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -13,7 +14,7 @@ namespace AtkBatteryTray {
         static Color Track(bool dark){return PopupPages.Track(dark);}
         static Color Blue(bool dark){return PopupPages.Blue(dark);}
         public static void DrawSurface(Graphics g,RectangleF rect,bool dark,BatteryView battery=null) {
-            var palette=ThemePalette.Current(dark);bool low=ThemePalette.IsLow(battery,DeviceSettings.Current.WarningThreshold)&&!VisualDesign.HighContrast;
+            var palette=ThemePalette.Current(dark);bool low=ThemePalette.IsLow(battery,DeviceSettings.Snapshot.WarningThreshold)&&!VisualDesign.HighContrast;
             using(var shape=VisualDesign.RoundRect(rect.X,rect.Y,rect.Width,rect.Height,VisualDesign.PanelRadius)) {
                 using(var fill=new SolidBrush(palette.Card))g.FillPath(fill,shape);
                 if(low)using(var tint=new SolidBrush(ThemePalette.WarningOverlay(dark)))g.FillPath(tint,shape);
@@ -27,15 +28,21 @@ namespace AtkBatteryTray {
             using(var brush=new SolidBrush(color))
             using(var format=new StringFormat {Alignment=align,LineAlignment=StringAlignment.Center,Trimming=trimming,FormatFlags=StringFormatFlags.NoWrap})g.DrawString(text??"",font,brush,rect,format);
         }
+        [ThreadStatic] static Dictionary<Tuple<int,int,int>,float> batteryTextSizes;
         internal static float BatteryTextSize(Graphics g,string text,float preferredSize,float width){
-            using(var format=new StringFormat {FormatFlags=StringFormatFlags.NoWrap}){
-                for(float size=preferredSize;size>=1;size-=.25f)using(var font=new Font("Segoe UI",size,FontStyle.Bold,GraphicsUnit.Pixel)){
-                    // Measure with DrawLabel's font and GDI+ padding, in logical
-                    // units so DPI transforms leave the ring and percent fixed.
-                    if(g.MeasureString(text,font,Int32.MaxValue,format).Width<=width)return size;
+            var key=Tuple.Create(text.Length,(int)(preferredSize*4),(int)width);
+            var cache=batteryTextSizes??(batteryTextSizes=new Dictionary<Tuple<int,int,int>,float>());
+            float size;
+            if(cache.TryGetValue(key,out size))return size;
+            for(size=preferredSize;size>=1;size-=.25f){
+                using(var font=new Font("Segoe UI",size,FontStyle.Bold,GraphicsUnit.Pixel))
+                using(var format=new StringFormat {FormatFlags=StringFormatFlags.NoWrap}){
+                    // Match DrawLabel's GDI+ padding in logical units.
+                    if(g.MeasureString(text,font,Int32.MaxValue,format).Width<=width)break;
                 }
             }
-            return 1;
+            if(cache.Count>=128)cache.Clear();
+            return cache[key]=Math.Max(1,size);
         }
         public static void DrawSymbol(Graphics g,string name,RectangleF rect,Color color) {
             if(InteractionLayout.Measuring){InteractionLayout.Include(InteractionLayout.SymbolBounds(name,rect));return;}
@@ -107,7 +114,7 @@ namespace AtkBatteryTray {
                 if(view.Percent==100)g.DrawEllipse(pen,ring);else g.DrawArc(pen,ring,-90,view.Percent.Value*3.6f);
             }
             if(view.Charging)DrawSymbol(g,"bolt",new RectangleF(ring.X+9.5f,top+22,9,12),Fg(dark));
-            Color digit=ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?ThemePalette.LevelColor(0,dark):view.Fresh?Fg(dark):Muted(dark);
+            Color digit=ThemePalette.IsLow(view,DeviceSettings.Snapshot.WarningThreshold)?ThemePalette.LevelColor(0,dark):view.Fresh?Fg(dark):Muted(dark);
             string text=view.Percent.HasValue?(view.Approximate?"≈":"")+view.Percent.Value.ToString():"--";
             var digits=VisualDesign.BatteryDigitsRect(top);
             DrawLabel(g,text,digits,BatteryTextSize(g,text,view.Approximate?18:VisualDesign.BatteryDigitSize,digits.Width),true,digit,StringAlignment.Far,StringTrimming.None);
@@ -144,7 +151,7 @@ namespace AtkBatteryTray {
             if(width>0)Fill(g,new RectangleF(meter.X+meter.Width*start,meter.Y,width,meter.Height),fill??Blue(dark),Math.Min(VisualDesign.VolumeTrackRadius,width/2));
         }
         internal static void SystemVolume(Graphics g,RectangleF rect,AudioReading audio,bool dark,PanelFeedback feedback) {
-            bool collapsed=DeviceSettings.Current.VolumeCollapsed;
+            bool collapsed=DeviceSettings.Snapshot.VolumeCollapsed;
             bool blocked=feedback!=null&&feedback.AudioBlocked;
             bool enabled=!blocked&&audio!=null&&audio.OutputVolumePercent.HasValue&&!String.IsNullOrEmpty(audio.VolumeEndpointId);
             int preview=feedback==null?-1:feedback.VolumePreview;
@@ -179,7 +186,7 @@ namespace AtkBatteryTray {
         public static void Paint(Graphics g,BatteryReading current,BatteryReading lastGood,string error,bool busy,DpiConfig dpi,string dpiError,bool dpiBusy,bool dark,HeadsetReading headset,AudioReading audio,float openProgress=1,int hoverStage=-1,bool hoverRefresh=false,float headsetProgress=1,int hoverAudio=-1,PanelFeedback feedback=null,bool hoverSettings=false) {
             if(g==null)return;
             g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-            var preferences=DeviceSettings.Current;var now=DateTime.UtcNow;var mouse=UiState.Mouse(current,lastGood,now);var ear=UiState.Headset(headset,now);
+            var preferences=DeviceSettings.Snapshot;var now=DateTime.UtcNow;var mouse=UiState.Mouse(current,lastGood,now);var ear=UiState.Headset(headset,now);
             var audioCard=VisualDesign.AudioCardFor(headset,audio);
             int mouseHeight=VisualDesign.MouseCardHeight(dpi);bool visible=VisualDesign.ShouldShowHeadset(headset)||audioCard!=null;float progress=visible?Math.Max(0,Math.Min(1,headsetProgress)):0;
             DrawSurface(g,new RectangleF(.5f,.5f,259,mouseHeight-1),dark,mouse);

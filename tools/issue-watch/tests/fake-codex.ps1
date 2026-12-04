@@ -3,9 +3,13 @@ $root = $env:ISSUEWATCH_TEST_DIR
 if (-not $root) { throw 'Test directory required.' }
 $utf8 = New-Object Text.UTF8Encoding($false)
 $mode = Get-Content -LiteralPath (Join-Path $root 'mode.txt') -Raw -Encoding UTF8
+# Windows PowerShell restores default PSModulePath and PATHEXT values during startup.
+$forbiddenNames = @([Environment]::GetEnvironmentVariables().Keys | Where-Object {
+    $_ -notin @('PSModulePath','PATHEXT') -and $_ -match '(?i)(TOKEN|KEY|SECRET|PAT|PASSWORD|AUTH|CRED|COOKIE|SESSION|^GH_|^GITHUB_)'
+})
 $record = @{ arguments = @($args); directory = [Environment]::CurrentDirectory;
     files = @(Get-ChildItem -LiteralPath ([Environment]::CurrentDirectory) -Force | ForEach-Object { $_.Name });
-    forbiddenNames = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match '(?i)TOKEN|KEY|SECRET' }) }
+    forbiddenNames = $forbiddenNames }
 if ($args -contains '--help') {
     $record.kind = 'help'
     [IO.File]::AppendAllText((Join-Path $root 'codex.log'), (($record | ConvertTo-Json -Depth 20 -Compress) + "`n"), $utf8)

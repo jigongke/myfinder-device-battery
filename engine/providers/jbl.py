@@ -174,8 +174,14 @@ class JblProvider(Provider):
             self._power[path] = on
         if not reader.alive():
             # the open failed or the receiver went away: try again, heard on the next poll
+            reader.stop()
             self._readers[path] = _Reader(path)
         return level
+
+    def close(self):
+        for reader in self._readers.values():
+            reader.stop()
+        self._readers.clear()
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []

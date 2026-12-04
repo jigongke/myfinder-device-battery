@@ -16,11 +16,12 @@ namespace AtkBatteryTray {
         readonly CheckBox notify=new CheckBox {Text="低电量提醒（20%及以下，每轮放电一次）",AutoSize=true};
         readonly Button refreshDevices=new Button {Text="刷新设备",AutoSize=true};
         AudioBindings settings;
+        Font formFont;
         bool pendingList;
         public SettingsForm(TrayContext context) {
             owner=context;Text="设备电量 · 设置";ShowInTaskbar=false;StartPosition=FormStartPosition.CenterScreen;
             AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-            Font=new Font("Microsoft YaHei UI",9f);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
+            Font=formFont=new Font("Microsoft YaHei UI",9f);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             ClientSize=new Size(484,480);Padding=new Padding(20);AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;MinimumSize=new Size(500,490);
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=9,AutoSize=true};
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,94));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -49,6 +50,10 @@ namespace AtkBatteryTray {
                 notify.Checked=settings.LowBatteryNotifications;notify.Text="低电量提醒（"+settings.WarningThreshold+"%及以下，每轮放电一次）";Populate(false);
             }
             catch(Exception error){settings=new AudioBindings();traySource.SelectedIndex=0;status.Text="设置读取失败："+error.Message;}
+        }
+        protected override void Dispose(bool disposing){
+            try{base.Dispose(disposing);}
+            finally{if(disposing&&formFont!=null){formFont.Dispose();formFont=null;}}
         }
         static ComboBox Picker(){return new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Top,Margin=new Padding(0,4,0,10)};}
         static void AddRow(TableLayoutPanel layout,int row,string text,Control control){layout.Controls.Add(new Label {Text=text,AutoSize=true,Margin=new Padding(0,8,8,8)},0,row);layout.Controls.Add(control,1,row);}

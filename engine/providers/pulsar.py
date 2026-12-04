@@ -74,15 +74,15 @@ both check out, the command is the one we asked for, and the level is 0..100.
 """
 from __future__ import annotations
 
-import ctypes
-import sys
 import time
 from typing import Dict, List, Optional, Tuple
 
 import hid
 
 from . import hidlist
-from .base import DeviceStatus, Provider, hexdump, log
+from topology import report_lengths
+
+from .base import DeviceStatus, Provider, drain_input, hexdump, log
 
 CMD_POWER = 0x04
 PAYLOAD_HEADER = 0x08
@@ -97,63 +97,13 @@ CONTROL_INTERFACE = 1           # the tool reads its 17-byte replies on interfac
 CONTROL_USAGE = (0xFF02, 0x0002)   # the collection the OpenMouse ATK/VXE panel opens
 
 
-class _HIDP_CAPS(ctypes.Structure):
-    """The part of HIDP_CAPS this file needs (same shape as providers/gwolves.py)."""
-    _fields_ = [("Usage", ctypes.c_ushort), ("UsagePage", ctypes.c_ushort),
-                ("InputReportByteLength", ctypes.c_ushort),
-                ("OutputReportByteLength", ctypes.c_ushort),
-                ("FeatureReportByteLength", ctypes.c_ushort),
-                ("Reserved", ctypes.c_ushort * 17),
-                ("NumberLinkCollectionNodes", ctypes.c_ushort),
-                ("NumberInputButtonCaps", ctypes.c_ushort),
-                ("NumberInputValueCaps", ctypes.c_ushort),
-                ("NumberInputDataIndices", ctypes.c_ushort),
-                ("NumberOutputButtonCaps", ctypes.c_ushort),
-                ("NumberOutputValueCaps", ctypes.c_ushort),
-                ("NumberOutputDataIndices", ctypes.c_ushort),
-                ("NumberFeatureButtonCaps", ctypes.c_ushort),
-                ("NumberFeatureValueCaps", ctypes.c_ushort),
-                ("NumberFeatureDataIndices", ctypes.c_ushort)]
-
-
-def _query_output_length(path) -> Optional[int]:
-    """OutputReportByteLength of one HID collection, or None when Windows does not
-    say. The handle is opened with no access rights, so nothing is sent to the device."""
-    if sys.platform != "win32":
-        return None
-    try:
-        p = path.decode("utf-8", "ignore") if isinstance(path, (bytes, bytearray)) else str(path)
-        k32, hidd = ctypes.windll.kernel32, ctypes.windll.hid
-        k32.CreateFileW.restype = ctypes.c_void_p
-        handle = k32.CreateFileW(p, 0, 3, None, 3, 0, None)   # no access, share r/w, open existing
-        if handle in (None, ctypes.c_void_p(-1).value):
-            return None
-        try:
-            pp = ctypes.c_void_p()
-            if not hidd.HidD_GetPreparsedData(ctypes.c_void_p(handle), ctypes.byref(pp)):
-                return None
-            try:
-                caps = _HIDP_CAPS()
-                if hidd.HidP_GetCaps(pp, ctypes.byref(caps)) != 0x00110000:   # HIDP_STATUS_SUCCESS
-                    return None
-                return caps.OutputReportByteLength
-            finally:
-                hidd.HidD_FreePreparsedData(pp)
-        finally:
-            k32.CloseHandle(ctypes.c_void_p(handle))
-    except Exception:            # a probe must never take the provider down
-        return None
-
-
-_CAPS: Dict[bytes, Optional[int]] = {}      # collection path -> output report length
-
-
 def output_length(path) -> Optional[int]:
-    """Cached _query_output_length. The paths change when a receiver is re-plugged,
-    so the cache never outlives the collection it describes."""
-    if path not in _CAPS:
-        _CAPS[path] = _query_output_length(path)
-    return _CAPS[path]
+    return report_lengths(path)[0]
+
+
+def _inventory_output_length(info):
+    length = info.get("output_report_length")
+    return length if length is not None else output_length(info["path"])
 
 
 READ_ATTEMPTS = 4
@@ -243,22 +193,23 @@ class PulsarProvider(Provider):
         even when it has the right usage: Windows refuses that write and no reply
         comes, which is indistinguishable from a device that is off. The length is
         only known when Windows says so, and an unknown length never disqualifies a
-        collection. The probe is the same read-only HidP_GetCaps query that
-        providers/gwolves.py uses for its feature length, cached per collection path.
+        collection. Use the inventory when it has a length, or the shared read-only
+        HidP_GetCaps fallback.
         (Spotted by ahmedkhursheed23 in #87, from mouse.xyz's writeFile().)
         """
         control = [d for d in infos
                    if (d.get("usage_page"), d.get("usage")) == CONTROL_USAGE]
         for d in control + infos:
-            if output_length(d["path"]) in (None, PAYLOAD_LEN):
+            length = _inventory_output_length(d)
+            if length in (None, PAYLOAD_LEN):
                 if not control:
                     self._diag.append("  no control collection; using "
                                       f"iface={d.get('interface_number')} "
                                       f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x} "
-                                      f"(output={output_length(d['path'])})")
+                                      f"(output={length})")
                 return d
             self._diag.append(f"  {d.get('usage_page', 0):04x}:{d.get('usage', 0):04x} "
-                              f"output={output_length(d['path'])} cannot take a "
+                              f"output={length} cannot take a "
                               f"{PAYLOAD_LEN}-byte frame; skipped")
         if control:
             return control[0]
@@ -274,7 +225,7 @@ class PulsarProvider(Provider):
             self._diag.append(f"  open: {e}")
             return None
         try:
-            self._drain(dev)
+            drain_input(dev, PAYLOAD_LEN, 4, FLUSH_TIMEOUT_MS)
             dev.write(make_request())
             for attempt in range(READ_ATTEMPTS):
                 r = dev.read(PAYLOAD_LEN, READ_TIMEOUT_MS)
@@ -294,11 +245,6 @@ class PulsarProvider(Provider):
                 dev.close()
             except Exception:
                 pass
-
-    def _drain(self, dev) -> None:
-        for _ in range(4):
-            if not dev.read(PAYLOAD_LEN, FLUSH_TIMEOUT_MS):
-                return
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -325,7 +271,7 @@ class PulsarProvider(Provider):
                     # Require descriptor evidence before sending the one known protocol;
                     # unknown length and sibling collections are never fallbacks.
                     d = next((d for d in mine if (d.get("usage_page"), d.get("usage")) == CONTROL_USAGE
-                              and output_length(d["path"]) == PAYLOAD_LEN), None)
+                              and _inventory_output_length(d) == PAYLOAD_LEN), None)
                     if d is not None:
                         present.add(key)
                     name = next((str(info.get("product_string") or "").strip()
@@ -339,7 +285,7 @@ class PulsarProvider(Provider):
                     name = pids[pid]
                 else:
                     d = next((d for d in mine if (d.get("usage_page"), d.get("usage")) == CONTROL_USAGE
-                              and output_length(d["path"]) == PAYLOAD_LEN), None)
+                              and _inventory_output_length(d) == PAYLOAD_LEN), None)
                     if d is not None:
                         present.add(key)
                     name = (d.get("product_string") or "ATK Mouse") if d is not None else "ATK Mouse"
@@ -348,7 +294,7 @@ class PulsarProvider(Provider):
                 self._diag.append(f"[Pulsar] pid={vid:04x}:{pid:04x} '{name}' "
                                   f"iface={d.get('interface_number')} "
                                   f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
-                                  f" output={output_length(d['path'])}")
+                                  f" output={_inventory_output_length(d)}")
                 reply = self._query(d["path"])
                 parsed = parse_power(reply)
                 if parsed is None:

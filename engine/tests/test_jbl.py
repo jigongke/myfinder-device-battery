@@ -17,6 +17,7 @@ import threading
 import time
 import types
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _hidstub  # noqa: E402, F401
@@ -94,6 +95,27 @@ class PollTest(unittest.TestCase):
 
     def seen(self, res):
         return [(r.key, r.name, r.level, r.charging, r.online, r.kind) for r in res]
+
+    def test_dead_reader_is_stopped_before_replacement_and_close_stops_all(self):
+        dead = Mock()
+        dead.take.return_value = (None, None, [])
+        dead.alive.return_value = False
+        replacement = Mock()
+        other = Mock()
+        self.provider._readers.update({PATH: dead, b"other": other})
+
+        def replace_reader(path):
+            dead.stop.assert_called_once_with()
+            self.assertEqual(path, PATH)
+            return replacement
+
+        with patch.object(J, "_Reader", side_effect=replace_reader):
+            self.provider._listen(PATH)
+        self.provider.close()
+        self.provider.close()
+        replacement.stop.assert_called_once_with()
+        other.stop.assert_called_once_with()
+        self.assertEqual(self.provider._readers, {})
 
     def test_poll_does_not_wait_for_the_headset(self):
         # poll() never calls read() itself, so it never waits out a read timeout

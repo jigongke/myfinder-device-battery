@@ -2,11 +2,12 @@
 param([string]$PythonPath)
 . (Join-Path $PSScriptRoot 'IssueWatch.Common.ps1')
 $python = Resolve-WatchPython $PythonPath
-$testRoot = Join-Path $script:ProjectRoot ('tmp\issue-watch-tests-' + [guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('issue-watch-tests-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($testRoot)
 $oldTestDir = $env:ISSUEWATCH_TEST_DIR
 $env:ISSUEWATCH_TEST_DIR = $testRoot
-$secretNames = @('GH_TOKEN', 'GITHUB_TOKEN', 'ISSUEWATCH_API_KEY', 'ISSUEWATCH_SECRET', 'lowercase_token')
+$secretNames = @('GH_TOKEN', 'GITHUB_TOKEN', 'ISSUEWATCH_API_KEY', 'ISSUEWATCH_SECRET', 'lowercase_token', 'MODEL_PAT', 'MODEL_PASSWORD',
+    'MODEL_AUTH', 'MODEL_CREDENTIAL', 'MODEL_COOKIE', 'MODEL_SESSION', 'GH_CONTEXT', 'GITHUB_CONTEXT')
 $savedEnvironment = @{}
 foreach ($name in $secretNames) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, 'fake-test-sentinel') }
 $watch = Join-Path $PSScriptRoot 'Issue-Watch.ps1'
@@ -278,7 +279,7 @@ try {
 } finally {
     foreach ($name in $secretNames) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
     $env:ISSUEWATCH_TEST_DIR = $oldTestDir
-    $allowed = [IO.Path]::GetFullPath((Join-Path $script:ProjectRoot 'tmp')).TrimEnd('\') + '\'
+    $allowed = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     $resolved = [IO.Path]::GetFullPath($testRoot)
     if (-not $resolved.StartsWith($allowed, [StringComparison]::OrdinalIgnoreCase) -or
         [IO.Path]::GetFileName($resolved) -notmatch '^issue-watch-tests-[a-f0-9]{32}$') { throw 'Unsafe test cleanup path.' }

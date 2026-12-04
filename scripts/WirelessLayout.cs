@@ -26,7 +26,7 @@ namespace AtkBatteryTray {
         internal bool Paged {get{return Start>0||End<All.Count;}}
         internal Size Size {get{return new Size(260,(int)Footer+30);}}
         internal static WirelessLayout Build(TrayContext owner,int offset,int maximumHeight,bool includeHidden=false) {
-            var layout=new WirelessLayout();var pref=DeviceSettings.Current;var now=DateTime.UtcNow;
+            var layout=new WirelessLayout();var pref=DeviceSettings.Snapshot;var now=DateTime.UtcNow;
             layout.VolumeCollapsed=pref.VolumeCollapsed;
             if(owner.NativeMousePresent)layout.All.Add(new WirelessCard {Id="native:mouse",Name=pref.MouseAlias,Kind="mouse",Battery=UiState.Mouse(owner.Current,owner.LastGood,now),NativeMouse=true,Dpi=owner.Dpi});
             foreach(var device in owner.WirelessDevices) {
@@ -35,16 +35,15 @@ namespace AtkBatteryTray {
             }
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {
-                var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,owner.WirelessDevices);
+                var audio=UiState.AudioCardForEndpoint(owner.Audio,pref.HeadsetEndpointId,owner.Headset,owner.WirelessDevices);
                 if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name="耳机",Kind="headset",Subtitle=audio.Subtitle,AudioOnly=true});
             }
-            var hidden=new HashSet<string>(pref.HiddenDeviceIds,StringComparer.Ordinal);
             if(includeHidden)foreach(string id in pref.HiddenDeviceIds)if(!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
                 string alias;string name=id=="native:mouse"?pref.MouseAlias:id=="native:headset"?pref.HeadsetAlias:id=="native:audio"?"耳机":pref.DeviceAliases.TryGetValue(id,out alias)?alias:"已隐藏设备";
                 layout.All.Add(new WirelessCard {Id=id,Name=name,Kind="device",Battery=new BatteryView {Name=name},Subtitle="设备未连接"});
             }
             var discovered=new List<WirelessCard>(layout.All);layout.All.Clear();var added=new HashSet<string>(StringComparer.Ordinal);
-            Action<WirelessCard> add=delegate(WirelessCard card){if(card==null||!added.Add(card.Id))return;card.Hidden=hidden.Contains(card.Id);if(includeHidden||!card.Hidden)layout.All.Add(card);};
+            Action<WirelessCard> add=delegate(WirelessCard card){if(card==null||!added.Add(card.Id))return;card.Hidden=pref.HiddenDeviceIds.Contains(card.Id);if(includeHidden||!card.Hidden)layout.All.Add(card);};
             foreach(string id in pref.DeviceOrder)add(discovered.Find(delegate(WirelessCard card){return card.Id==id;}));
             foreach(var card in discovered)add(card);
             layout.AllHidden=layout.All.Count==0&&discovered.Count>0;

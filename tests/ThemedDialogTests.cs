@@ -607,7 +607,7 @@ static class ThemedDialogTests {
         foreach(int lines in new[]{1,7,80}){
             var release=Release();release.Body=Lines(lines);using(var dialog=new UpdateDialog(release,true)){
                 Show(dialog);var notes=Find<Control>(dialog,"ReleaseNotes");
-                Check(notes.Font.SizeInPoints*96/72==VisualDesign.BodyFontSize,"release notes use 12px body text");
+                Check(notes.Font.Unit==GraphicsUnit.Pixel&&notes.Font.Size==VisualDesign.BodyFontSize,"release notes use 12px body text");
                 Check(dialog.ClientSize.Height>previous,"short, medium and long notes grow the window");previous=dialog.ClientSize.Height;
                 Check(dialog.Height<=ThemedDialog.WorkingAreaProvider(dialog).Height,"update window stays in the injected work area");
                 var scroll=notes.GetType().GetProperty("ScrollBars").GetValue(notes,null);Check(scroll.ToString()==(lines==80?"Vertical":"None"),"only notes exceeding eight lines scroll");
@@ -695,7 +695,8 @@ static class ThemedDialogTests {
             foreach(var pair in new[]{new {Form=(Form)update,Names=new[]{"VersionCard","ReleaseNotesCard","UpdateStatusCard"}},new {Form=(Form)feedback,Names=new[]{"FeedbackTypeCard","FeedbackDescriptionCard","FeedbackDiagnosticsCard","FeedbackNoticeCard"}},new {Form=(Form)alias,Names=new[]{"AliasCard"}},new {Form=(Form)message,Names=new[]{"MessageCard"}},new {Form=(Form)diagnostic,Names=new[]{"DiagnosticsCard"}}}){
                 int bottom=20;foreach(string name in pair.Names){var card=Find<ThemedSection>(pair.Form,name);Check(card.Margin.Bottom==14,"regions have a 14px gap");int top=pair.Form.PointToClient(card.PointToScreen(Point.Empty)).Y;Check(top==bottom,"regions have 20px outer margin and 14px gaps");bottom=top+card.Height+14;}
             }
-            Check(Find<Label>(update,"UpdateTitle").Font.Bold&&Find<Label>(update,"UpdateTitle").Font.SizeInPoints*96/72==15,"update headline remains the only 15px heading");
+            var titleFont=Find<Label>(update,"UpdateTitle").Font;
+            Check(titleFont.Bold&&titleFont.Unit==GraphicsUnit.Pixel&&titleFont.Size==15,"update headline remains the only 15px heading");
             var description=Find<TextBox>(feedback,"Description");var wrapper=(ThemedTextBox)description.Parent;
             Check(wrapper.Padding==new Padding(10)&&description.BackColor==feedback.Theme.Track&&description.BorderStyle==BorderStyle.None,"multiline input has a panel track and 10px inset");
             Check(alias.Input.BackColor==alias.Theme.Track&&alias.Input.BorderStyle==BorderStyle.None,"name input shares the panel track");
@@ -746,7 +747,7 @@ static class ThemedDialogTests {
         foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){
             SelectTheme(style,dark);using(var dialog=new UpdateDialog(Release(),true)){
                 Check(Type("ThemedDialog").IsInstanceOfType(dialog)&&dialog.FormBorderStyle!=FormBorderStyle.None&&dialog.AutoScaleMode==AutoScaleMode.Dpi,"native chrome and DPI scaling");
-                var palette=ThemePalette.Current(dark);Check(dialog.BackColor==palette.Card&&dialog.ForeColor==palette.Foreground&&Math.Abs(dialog.Font.SizeInPoints*96/72-VisualDesign.BodyFontSize)<.1,"unified surface and panel body font");
+                var palette=ThemePalette.Current(dark);Check(dialog.BackColor==palette.Card&&dialog.ForeColor==palette.Foreground&&dialog.Font.Unit==GraphicsUnit.Pixel&&dialog.Font.Size==VisualDesign.BodyFontSize,"unified surface and panel body font");
                 var theme=typeof(UpdateDialog).BaseType.GetField("Theme",Members).GetValue(dialog);
                 foreach(string surface in new[]{"Card","Section"})foreach(string text in new[]{"Foreground","Muted"})Check(Contrast(ColorField(theme,text),ColorField(theme,surface))>=4.5,"text contrast "+style+dark+surface+text);
                 Check(Contrast(ColorField(theme,"Accent"),palette.Card)>=3,"focus ring contrast");

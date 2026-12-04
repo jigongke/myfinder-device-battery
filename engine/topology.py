@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes as c
 import os
 import re
+from functools import lru_cache
 
 
 class _Guid(c.Structure):
@@ -115,6 +116,48 @@ _descriptor_cache = {}
 _descriptor_paths = None
 
 
+def _report_caps_api():
+    from standardhid import Caps
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    hid = c.WinDLL("hid", use_last_error=True)
+    kernel.CreateFileW.argtypes = [c.c_wchar_p, c.c_uint32, c.c_uint32, c.c_void_p, c.c_uint32, c.c_uint32, c.c_void_p]
+    kernel.CreateFileW.restype = c.c_void_p
+    kernel.CloseHandle.argtypes = [c.c_void_p]
+    kernel.CloseHandle.restype = c.c_int
+    hid.HidD_GetPreparsedData.argtypes = [c.c_void_p, c.POINTER(c.c_void_p)]
+    hid.HidD_GetPreparsedData.restype = c.c_ubyte
+    hid.HidD_FreePreparsedData.argtypes = [c.c_void_p]
+    hid.HidD_FreePreparsedData.restype = c.c_ubyte
+    hid.HidP_GetCaps.argtypes = [c.c_void_p, c.POINTER(Caps)]
+    hid.HidP_GetCaps.restype = c.c_int32
+    return kernel, hid, Caps
+
+
+@lru_cache(maxsize=64)
+def report_lengths(path):
+    """Fallback for collections whose inventory lacks HID report lengths."""
+    if os.name != "nt":
+        return None, None
+    try:
+        kernel, hid, Caps = _report_caps_api()
+        path = path.decode("utf-8", "ignore") if isinstance(path, bytes) else path
+        handle = kernel.CreateFileW(path, 0, 3, None, 3, 0, None)
+        if handle in (None, c.c_void_p(-1).value):
+            return None, None
+        data = c.c_void_p()
+        try:
+            caps = Caps()
+            if hid.HidD_GetPreparsedData(handle, c.byref(data)) and hid.HidP_GetCaps(data, c.byref(caps)) == 0x00110000:
+                return caps.output, caps.feature
+        finally:
+            if data.value:
+                hid.HidD_FreePreparsedData(data)
+            kernel.CloseHandle(handle)
+    except (OSError, AttributeError):
+        pass
+    return None, None
+
+
 def discover(paths, excluded=(), *, full=False):
     """Serialized descriptor discovery with native paths excluded BEFORE open.
 
@@ -144,18 +187,9 @@ def discover(paths, excluded=(), *, full=False):
         for path in list(_descriptor_cache):
             if path not in present:
                 _descriptor_cache.pop(path)
-    from standardhid import Caps
-    kernel = c.WinDLL("kernel32", use_last_error=True)
-    hid = c.WinDLL("hid", use_last_error=True)
-    kernel.CreateFileW.argtypes = [c.c_wchar_p, c.c_uint32, c.c_uint32, c.c_void_p, c.c_uint32, c.c_uint32, c.c_void_p]
-    kernel.CreateFileW.restype = c.c_void_p
-    kernel.CloseHandle.argtypes = [c.c_void_p]
+    kernel, hid, Caps = _report_caps_api()
     hid.HidD_GetAttributes.argtypes = [c.c_void_p, c.POINTER(_Attributes)]
     hid.HidD_GetAttributes.restype = c.c_ubyte
-    hid.HidD_GetPreparsedData.argtypes = [c.c_void_p, c.POINTER(c.c_void_p)]
-    hid.HidD_GetPreparsedData.restype = c.c_ubyte
-    hid.HidD_FreePreparsedData.argtypes = [c.c_void_p]
-    hid.HidP_GetCaps.argtypes = [c.c_void_p, c.POINTER(Caps)]
     for getter in ("HidD_GetProductString", "HidD_GetManufacturerString", "HidD_GetSerialNumberString"):
         getattr(hid, getter).argtypes = [c.c_void_p, c.c_void_p, c.c_uint32]
         getattr(hid, getter).restype = c.c_ubyte
@@ -193,7 +227,8 @@ def discover(paths, excluded=(), *, full=False):
                 caps = Caps()
                 if hid.HidP_GetCaps(data, c.byref(caps)) == 0x00110000:
                     info.update(usage_page=caps.page, usage=caps.usage,
-                                input_report_length=caps.input, output_report_length=caps.output)
+                                input_report_length=caps.input, output_report_length=caps.output,
+                                feature_report_length=caps.feature)
                     caps_complete = True
             for field, getter in (("product_string", "HidD_GetProductString"),
                                   ("manufacturer_string", "HidD_GetManufacturerString"),

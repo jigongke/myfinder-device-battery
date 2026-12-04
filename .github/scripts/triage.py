@@ -107,12 +107,25 @@ def decide(issue, known, comments=None, known_next=None):
     category_match = TYPE.search(body)
     category = category_match[1] if category_match else ""
     rows = report_devices(body)
+    author = ((issue.get("user") or {}).get("login") or "").casefold()
+    has_template = "### 反馈报告" in body
+    supplemental_category = ""
     for comment in comments:
         user = comment.get("user") or {}
-        if user.get("type") != "Bot" and not user.get("login", "").endswith("[bot]"):
-            rows.extend(report_devices(comment.get("body") or ""))
+        login = (user.get("login") or "").casefold()
+        if user.get("type") == "Bot" or login.endswith("[bot]"):
+            continue
+        text = comment.get("body") or ""
+        rows.extend(report_devices(text))
+        if author and login == author:
+            has_template |= "### 反馈报告" in text
+            match = TYPE.search(text)
+            if match and (match[1] in DEVICE_TYPES or match[1] in BUG_TYPES):
+                supplemental_category = match[1]
+    if category not in DEVICE_TYPES and category not in BUG_TYPES:
+        category = supplemental_category
     device_request = category in DEVICE_TYPES or (category not in BUG_TYPES and (
-        "### 反馈报告" in body or any(s in (issue.get("title") or "") for s in ("设备适配", "设备反馈"))))
+        has_template or any(s in (issue.get("title") or "") for s in ("设备适配", "设备反馈"))))
     index = {}
     for device in known["devices"]:
         index.setdefault((device["vendorId"], device["productId"]), []).append(device)

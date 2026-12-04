@@ -98,6 +98,20 @@ def receiver(entries, target_index, answer=(0, 77)):
 
 
 class PollTest(ProviderTest):
+    def test_inventory_feature_length_skips_fallback_probe(self):
+        entries = issue_82_entries()
+        cols = receiver(entries, 5)
+        for entry in entries:
+            entry["feature_report_length"] = cols[entry["path"]].feature_len
+        G.hid = types.SimpleNamespace(device=FakeBus(cols).device_class())
+        G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: entries)
+
+        def unexpected_probe(path):
+            self.fail(f"caps already present for {path!r}")
+
+        G.feature_length = unexpected_probe
+        self.assertEqual(self.provider.poll()[0].level, 77)
+
     def test_receiver_issue_82(self):
         entries = issue_82_entries()
         cols = receiver(entries, 5)
